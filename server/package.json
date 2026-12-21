@@ -1,0 +1,24 @@
+{
+  "name": "@bookhyggeren/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=../.env src/index.ts",
+    "start": "node src/index.ts",
+    "test": "node --test --experimental-test-module-mocks --disable-warning=ExperimentalWarning 'test/**/*.test.ts'",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@google/genai": "^3.11.1",
+    "@hono/node-server": "^2.1.12",
+    "google-auth-library": "^11.4.1",
+    "hono": "^5.0.3",
+    "sharp": "^0.34.5",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/web-push": "^3.6.4",
+    "typescript": "^6.0.0"
+  }
+}

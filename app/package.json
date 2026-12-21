@@ -1,0 +1,30 @@
+{
+  "name": "@bookhyggeren/app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/postbuild.mjs",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fontsource-variable/fraunces": "^5.3.2",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@lucide/svelte": "^1.91.0",
+    "epubjs": "^0.3.93",
+    "idb": "^8.0.4",
+    "ios-haptics": "^3.3.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tailwindcss/vite": "^4.3.5",
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.8.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.0",
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
+  }
+}

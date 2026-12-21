@@ -1,0 +1,14 @@
+{
+  "name": "bookhyggeren",
+  "private": true,
+  "type": "module",
+  "workspaces": ["app", "server"],
+  "scripts": {
+    "dev:server": "npm --workspace server run dev",
+    "dev:app": "npm --workspace app run dev",
+    "build": "npm --workspace app run build",
+    "start": "npm --workspace server run start",
+    "test": "npm --workspace server run test && npm --workspace app run test"
+  },
+  "engines": { "node": ">=22.18" }
+}

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="75%">
+      <stop offset="0%" stop-color="#3a2414"/>
+      <stop offset="55%" stop-color="#1a130e"/>
+      <stop offset="100%" stop-color="#0d0b0a"/>
+    </radialGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffd28a" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#ffb65c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="flame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff6dc"/>
+      <stop offset="45%" stop-color="#ffd28a"/>
+      <stop offset="100%" stop-color="#f59a35"/>
+    </linearGradient>
+    <linearGradient id="pageL" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#d9c6a8"/>
+      <stop offset="100%" stop-color="#fbf3e4"/>
+    </linearGradient>
+    <linearGradient id="pageR" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0%" stop-color="#d9c6a8"/>
+      <stop offset="100%" stop-color="#fbf3e4"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="190" r="150" fill="url(#halo)"/>
+  <!-- flame -->
+  <path d="M256 96 C 292 150, 296 186, 256 232 C 216 186, 220 150, 256 96 Z" fill="url(#flame)"/>
+  <path d="M256 160 C 270 184, 270 204, 256 222 C 242 204, 242 184, 256 160 Z" fill="#fffaf0" opacity="0.92"/>
+  <rect x="251" y="228" width="10" height="24" rx="5" fill="#2a1d12"/>
+  <!-- open book -->
+  <path d="M256 268 C 214 246, 160 240, 110 250 L 110 392 C 160 382, 214 388, 256 410 Z" fill="url(#pageL)"/>
+  <path d="M256 268 C 298 246, 352 240, 402 250 L 402 392 C 352 382, 298 388, 256 410 Z" fill="url(#pageR)"/>
+  <path d="M256 268 L 256 410" stroke="#b8946a" stroke-width="4"/>
+  <!-- sound waves on the pages -->
+  <g fill="none" stroke="#e0761c" stroke-linecap="round" stroke-width="9" opacity="0.85">
+    <path d="M150 312 v 36"/><path d="M174 300 v 60"/><path d="M198 314 v 32"/><path d="M222 306 v 48"/>
+    <path d="M290 306 v 48"/><path d="M314 296 v 68"/><path d="M338 312 v 36"/><path d="M362 304 v 52"/>
+  </g>
+</svg>
