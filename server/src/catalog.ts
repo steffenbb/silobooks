@@ -480,7 +480,7 @@ export function browse(opts: { sort?: Sort; format?: 'audio' | 'ebook'; genre?: 
       args.push(opts.series, `${opts.series} #%`, `%, ${opts.series} #%`);
     }
   }
-  // Moods (TrackHyggeren's tag keys): every one of them, said firmly enough.
+  // Moods (SiloTrack's tag keys): every one of them, said firmly enough.
   for (const t of (opts.tags ?? []).slice(0, 4)) {
     where.push('EXISTS (SELECT 1 FROM work_tags t WHERE t.work_key = b.work_key AND t.tag = ? AND t.weight >= 0.5)');
     args.push(t);

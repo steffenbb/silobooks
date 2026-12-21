@@ -1,5 +1,5 @@
 // What a reader keeps: authors, series and narrators they follow, and books they
-// want to read or listen to (sent to TrackHyggeren as Planned).
+// want to read or listen to (sent to SiloTrack as Planned).
 
 import { db } from './db.ts';
 import { getBook, toCard, whoCondition, LIST_COLS, LIST_FROM, type BookRow } from './catalog.ts';
@@ -65,7 +65,7 @@ export function setWish(userId: string, bookId: string, on: boolean) {
   const now = Date.now();
   if (on) db.prepare('INSERT OR IGNORE INTO wishlist (abs_user_id, book_id, created_at) VALUES (?, ?, ?)').run(userId, bookId, now);
   else db.prepare('DELETE FROM wishlist WHERE abs_user_id = ? AND book_id = ?').run(userId, bookId);
-  // TrackHyggeren hears about it on its next round.
+  // SiloTrack hears about it on its next round.
   db.prepare(
     `INSERT INTO th_plan (abs_user_id, book_id, planned, updated_at, sent_at, last_error) VALUES (?, ?, ?, ?, NULL, NULL)
      ON CONFLICT(abs_user_id, book_id) DO UPDATE SET planned = excluded.planned, updated_at = excluded.updated_at, sent_at = NULL`,

@@ -264,7 +264,7 @@
 
   <section class="mx-5 mt-8 flex flex-col items-center text-center">
     <Candle size={46} />
-    <p class="mt-2 font-display text-xl font-semibold">Book<span class="ember-text">Hyggeren</span></p>
+    <p class="mt-2 font-display text-xl font-semibold">Silo<span class="ember-text">Books</span></p>
     {#if status?.catalog?.total}
       <p class="mt-2 flex items-center gap-1.5 text-xs text-cream-400">
         <Library size={13} />{t('settings.catalogInfo', { n: n(status.catalog.total) })}

@@ -22,7 +22,7 @@
   let author = $state(q.get('author') ?? '');
   let series = $state(q.get('series') ?? '');
   let narrator = $state(q.get('narrator') ?? '');
-  // Moods in TrackHyggeren's tag keys: a ?tags= link means the same mood in both apps.
+  // Moods in SiloTrack's tag keys: a ?tags= link means the same mood in both apps.
   let tags = $state<string[]>((q.get('tags') ?? '').split(',').filter(Boolean).slice(0, 4));
   let moods = $state<Record<string, { da: string; en: string }>>({});
   const moodLabel = (k: string) => moods[k]?.[i18n.locale === 'en' ? 'en' : 'da'] ?? k;
@@ -108,7 +108,7 @@
     buzz('selection');
     genre = genre === g ? '' : g;
   }
-  // An author or narrator who is also a TMDB person (actor, writer): their page on TrackHyggeren.
+  // An author or narrator who is also a TMDB person (actor, writer): their page on SiloTrack.
   let tmdbPerson = $state<{ name: string; url: string | null } | null>(null);
   $effect(() => {
     const w = who;

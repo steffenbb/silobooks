@@ -1,8 +1,8 @@
 /**
- * What BookHyggeren asks TrackHyggeren for, on a reader's behalf: their friends there,
+ * What SiloBooks asks SiloTrack for, on a reader's behalf: their friends there,
  * book recommendations between friends, scores, books they finished before this app,
  * and (nightly, for everyone) the films and series made from books and the authors who
- * are TMDB people. TrackHyggeren keeps friends and recommendations; we only relay.
+ * are TMDB people. SiloTrack keeps friends and recommendations; we only relay.
  */
 import { Hono } from 'hono';
 import { config } from './config.ts';
@@ -10,15 +10,15 @@ import { db, kvGet, kvSet } from './db.ts';
 import { getBook, search } from './catalog.ts';
 import { errText, logger } from './log.ts';
 import { thFetch } from './th.ts';
-import { bookPayload } from './trackhyggeren.ts';
+import { bookPayload } from './silotrack.ts';
 import { authorKeys } from './works.ts';
 import { sleep } from './util.ts';
 import type { Session } from './abs.ts';
 
 const log = logger('th-bridge');
-const enabled = () => !!(config.trackhyggerenUrl && config.trackhyggerenSecret);
+const enabled = () => !!(config.silotrackUrl && config.silotrackSecret);
 
-/** The name TrackHyggeren knows the reader by. */
+/** The name SiloTrack knows the reader by. */
 function siloName(s: Session) {
   const r = db.prepare('SELECT username, login_name FROM known_readers WHERE abs_user_id = ?').get(s.absUserId) as { username: string; login_name: string | null } | undefined;
   return r?.username ?? s.username;
@@ -26,11 +26,11 @@ function siloName(s: Session) {
 
 async function thJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await thFetch(path, { ...init, timeoutMs: 15_000, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
-  if (!res.ok) throw Object.assign(new Error(`TrackHyggeren ${path.split('?')[0]}: HTTP ${res.status}`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(`SiloTrack ${path.split('?')[0]}: HTTP ${res.status}`), { status: res.status });
   return (await res.json()) as T;
 }
 
-/** Short memory per reader, so moving between screens does not ask TrackHyggeren every time. */
+/** Short memory per reader, so moving between screens does not ask SiloTrack every time. */
 const memo = new Map<string, { at: number; v: unknown }>();
 async function remember<T>(key: string, ttl: number, load: () => Promise<T>): Promise<T> {
   const hit = memo.get(key);
@@ -44,7 +44,7 @@ const forget = (prefix: string) => {
   for (const k of memo.keys()) if (k.startsWith(prefix)) memo.delete(k);
 };
 
-/** One of our books for a book TrackHyggeren names: by our id when it came from us, else by title and author. */
+/** One of our books for a book SiloTrack names: by our id when it came from us, else by title and author. */
 function ourBook(b: { id?: string | null; title: string; author?: string | null }) {
   if (b.id) {
     const card = getBook(b.id);
@@ -58,7 +58,7 @@ function ourBook(b: { id?: string | null; title: string; author?: string | null 
   return norm(hit.title).startsWith(norm(b.title).slice(0, 24)) || norm(b.title).startsWith(norm(hit.title).slice(0, 24)) ? getBook(hit.id) : null;
 }
 
-/** The id TrackHyggeren files a book under (an e-book under its audiobook, as progress does). */
+/** The id SiloTrack files a book under (an e-book under its audiobook, as progress does). */
 const reportId = (id: string) => (bookPayload(id) as { id: string } | null)?.id ?? id;
 
 // ---------------- routes (signed-in readers) ----------------
@@ -66,12 +66,12 @@ const reportId = (id: string) => (bookPayload(id) as { id: string } | null)?.id 
 export const bridge = new Hono<{ Variables: { session: Session } }>();
 
 bridge.use('*', async (c, next) => {
-  if (!enabled()) return c.json({ error: 'TrackHyggeren not connected' }, 503);
+  if (!enabled()) return c.json({ error: 'SiloTrack not connected' }, 503);
   try {
     await next();
   } catch (e) {
     log.warn(`${c.req.path}: ${errText(e)}`);
-    return c.json({ error: 'trackhyggeren' }, (e as { status?: number }).status === 404 ? 404 : 502);
+    return c.json({ error: 'silotrack' }, (e as { status?: number }).status === 404 ? 404 : 502);
   }
 });
 
@@ -151,7 +151,7 @@ bridge.get('/books/:id/ratings', async (c) => {
   return c.json({ mine: mine?.score ?? there?.mine ?? null, friends: there?.friends ?? [] });
 });
 
-/** Books finished in TrackHyggeren, also before this app existed: as our books where we have them. */
+/** Books finished in SiloTrack, also before this app existed: as our books where we have them. */
 export async function finishedElsewhere(s: Session) {
   return remember(`finished:${s.absUserId}`, 6 * 3600_000, async () => {
     const r = await thJson<{ items: { book_id: string | null; title: string; author: string | null; isbn: string | null; finished_at: number }[] }>(
@@ -172,7 +172,7 @@ export async function finishedElsewhere(s: Session) {
 
 bridge.get('/finished', async (c) => c.json({ items: await finishedElsewhere(c.get('session')) }));
 
-/** The people this reader follows in TrackHyggeren (actors, directors), if they use it. */
+/** The people this reader follows in SiloTrack (actors, directors), if they use it. */
 bridge.get('/people', async (c) => {
   const s = c.get('session');
   const name = encodeURIComponent(siloName(s));
@@ -187,7 +187,7 @@ bridge.get('/people', async (c) => {
 
 // ---------------- public, from our own tables ----------------
 
-/** Films and series made from this book (TrackHyggeren's matches, kept here nightly). */
+/** Films and series made from this book (SiloTrack's matches, kept here nightly). */
 export function adaptationsOf(bookId: string) {
   const wk = (db.prepare('SELECT work_key FROM books WHERE id = ?').get(bookId) as { work_key: string | null } | undefined)?.work_key;
   if (!wk) return [];
@@ -196,7 +196,7 @@ export function adaptationsOf(bookId: string) {
     .all(wk) as { tmdb_id: number; kind: string; title: string; year: number | null; poster: string | null; in_silo: number; url: string | null }[];
 }
 
-/** The TMDB person page in TrackHyggeren for an author or narrator, when they are one. */
+/** The TMDB person page in SiloTrack for an author or narrator, when they are one. */
 export function personLink(name: string) {
   for (const k of authorKeys(name)) {
     const r = db.prepare('SELECT name, tmdb_id, image, url FROM people_links WHERE name_key = ?').get(k) as { name: string; tmdb_id: number; image: string | null; url: string | null } | undefined;
@@ -207,7 +207,7 @@ export function personLink(name: string) {
 
 // ---------------- ratings out ----------------
 
-/** Scores go out with the book's progress, on the same item in TrackHyggeren. */
+/** Scores go out with the book's progress, on the same item in SiloTrack. */
 export function queueRating(userId: string, bookId: string, score: number | null) {
   db.prepare(
     `INSERT INTO th_ratings (abs_user_id, book_id, score, updated_at, sent_at) VALUES (?, ?, ?, ?, NULL)
@@ -243,16 +243,16 @@ async function flushRatings() {
       log.warn(`rating for ${r.book_id}: ${res instanceof Error ? errText(res) : `HTTP ${res.status}`}`);
       return; // try again next round
     }
-    if (!res.ok) log.warn(`TrackHyggeren refused rating for ${r.book_id}: HTTP ${res.status}`);
+    if (!res.ok) log.warn(`SiloTrack refused rating for ${r.book_id}: HTTP ${res.status}`);
     done();
   }
 }
 
 // ---------------- nightly pulls ----------------
 
-// TrackHyggeren pages by an opaque cursor ("<µs>:<id>"): passed back as is, kept between runs.
+// SiloTrack pages by an opaque cursor ("<µs>:<id>"): passed back as is, kept between runs.
 async function pullAdaptations(full = false) {
-  // A full pass from the start once a day: rows TrackHyggeren drops (a match it no longer
+  // A full pass from the start once a day: rows SiloTrack drops (a match it no longer
   // believes) are not in its change feed, so whatever a full pass does not see goes.
   let since = full ? '0' : (kvGet('th.adaptations.since') ?? '0');
   const seen = new Set<string>();
@@ -323,7 +323,7 @@ async function pullPeople() {
 }
 
 /**
- * Once after each start: is every TrackHyggeren endpoint we use there? Asked for one reader
+ * Once after each start: is every SiloTrack endpoint we use there? Asked for one reader
  * (the e-book sync account); only status codes and counts are logged, never what came back.
  */
 async function selfCheck() {
@@ -356,10 +356,10 @@ async function selfCheck() {
       out.push(`${name} ${errText(e)}`);
     }
   }
-  log.info(`TrackHyggeren check: ${out.join(', ')}`);
+  log.info(`SiloTrack check: ${out.join(', ')}`);
 }
 
-/** TrackHyggeren rebuilds its matches nightly at 04:23 Danish time; by 04:45 the night's changes are in.
+/** SiloTrack rebuilds its matches nightly at 04:23 Danish time; by 04:45 the night's changes are in.
  *  Returns the most recent 04:45 Copenhagen time as epoch ms. */
 function lastRebuild(now = Date.now()): number {
   const parts = Object.fromEntries(
@@ -387,7 +387,7 @@ export function startBridgeJob() {
       const full = Number(kvGet('th.adaptations.fullAt') ?? 0) < lastRebuild();
       if (full || Date.now() - lastPull > 6 * 3600_000) {
         lastPull = Date.now();
-        // Not there yet on TrackHyggeren's side: a 404 is quiet, it is asked again later.
+        // Not there yet on SiloTrack's side: a 404 is quiet, it is asked again later.
         await pullAdaptations(full).catch((e) => (e as { status?: number }).status === 404 || log.warn(`adaptations: ${errText(e)}`));
         await pullPeople().catch((e) => (e as { status?: number }).status === 404 || log.warn(`people: ${errText(e)}`));
       }

@@ -1,5 +1,5 @@
 {
-  "name": "@bookhyggeren/server",
+  "name": "@silobooks/server",
   "private": true,
   "type": "module",
   "scripts": {

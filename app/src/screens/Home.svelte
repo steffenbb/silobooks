@@ -184,7 +184,7 @@
     };
   });
 
-  // Books friends on TrackHyggeren recommended (it keeps them; we show and dismiss).
+  // Books friends on SiloTrack recommended (it keeps them; we show and dismiss).
   type FriendRec = { id: number; from: { id: number; name: string }; note: string | null; created_at: number; book: Card };
   let friendRecs = $state<FriendRec[]>((peek<{ items: FriendRec[] }>('th.recs')?.items ?? []).filter((x) => x?.book));
   onMount(() => {
@@ -244,7 +244,7 @@
   <header class="flex items-center justify-between px-5 pt-2">
     <div class="rise">
       <p class="text-small font-medium tracking-wide text-cream-400">{greeting()}{auth.user ? `, ${auth.user.username.split(' ')[0]}` : ''}</p>
-      <h1 class="font-display text-[2.1rem] leading-tight font-semibold tracking-tight">Book<span class="ember-text">Hyggeren</span></h1>
+      <h1 class="font-display text-[2.1rem] leading-tight font-semibold tracking-tight">Silo<span class="ember-text">Books</span></h1>
     </div>
     <a href="/settings" {@attach link} {@attach haptic()} class="glass grid h-11 w-11 place-items-center rounded-full text-cream-200" aria-label={t('settings.title')}>
       <Gear size={20} />

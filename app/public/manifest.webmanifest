@@ -1,6 +1,6 @@
 {
-  "name": "BookHyggeren",
-  "short_name": "BookHyggeren",
+  "name": "SiloBooks",
+  "short_name": "SiloBooks",
   "description": "Lydbøger og e-bøger fra Silo – hyggeligt, offline og på dansk.",
   "id": "/",
   "start_url": "/",

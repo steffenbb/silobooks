@@ -1,5 +1,5 @@
 {
-  "name": "bookhyggeren",
+  "name": "silobooks",
   "private": true,
   "type": "module",
   "workspaces": ["app", "server"],

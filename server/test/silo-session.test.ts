@@ -34,7 +34,7 @@ test('a session is kept sealed and acts as the primary profile', async () => {
   const k = await ss.sessionKey('u1');
   assert.equal(k?.apiKey, 'a1');
   assert.equal(k?.profileId, '7');
-  // The TrackHyggeren key's profile wins
+  // The SiloTrack key's profile wins
   assert.equal((await ss.sessionKey('u1', 'p9'))?.profileId, 'p9');
 });
 

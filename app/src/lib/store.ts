@@ -58,7 +58,7 @@ interface Schema extends DBSchema {
 
 let dbp: Promise<IDBPDatabase<Schema>> | null = null;
 export function idb() {
-  dbp ??= openDB<Schema>('bookhyggeren', 1, {
+  dbp ??= openDB<Schema>('silobooks', 1, {
     upgrade(db) {
       db.createObjectStore('downloads', { keyPath: 'id' });
       db.createObjectStore('outbox', { keyPath: 'id' });

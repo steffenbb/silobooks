@@ -39,7 +39,7 @@ async function post(path: string, body: unknown, token?: string): Promise<Respon
   return fetch(api(path), { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
 }
 
-/** The reader's primary profile, for sessions opened without a TrackHyggeren key to name one. */
+/** The reader's primary profile, for sessions opened without a SiloTrack key to name one. */
 async function primaryProfile(access: string): Promise<string | null> {
   const res = await fetch(api('/profiles'), { headers: { Authorization: `Bearer ${access}`, Accept: 'application/json', 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) }).catch(() => null);
   if (!res?.ok) return null;
@@ -131,7 +131,7 @@ async function accessOf(row: Row, force = false): Promise<string | null> {
 
 /**
  * The reader's Silo login session in the shape of a key, or null when they
- * have none. `profileId` (the TrackHyggeren key's) wins over the stored one.
+ * have none. `profileId` (the SiloTrack key's) wins over the stored one.
  */
 export async function sessionKey(userId: string, profileId?: string | null, force = false): Promise<SiloKey | null> {
   const row = db.prepare('SELECT * FROM silo_sessions WHERE abs_user_id = ?').get(userId) as Row | undefined;

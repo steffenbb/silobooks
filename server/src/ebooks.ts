@@ -1,7 +1,7 @@
 /**
  * E-books from Silo's e-book library, in the same catalogue as the audiobooks.
  *
- * One reader's Silo key (EBOOK_SYNC_USER, through TrackHyggeren) lists the
+ * One reader's Silo key (EBOOK_SYNC_USER, through SiloTrack) lists the
  * library for everyone: new e-books are picked up every minute (and as soon as
  * a Silo notification mentions a new e-book), and a full pass
  * once a day finds e-books that were removed. Reading itself always uses
@@ -669,7 +669,7 @@ async function listen() {
   for (let attempt = 0; attempt < 8; attempt++) {
     let subscribed = false;
     let refused = '';
-    let step = 'key from TrackHyggeren';
+    let step = 'key from SiloTrack';
     try {
       const k = await syncKey();
       if (!k) {
@@ -730,7 +730,7 @@ async function listen() {
 }
 
 export function startEbookJob() {
-  if (!config.jobs.ebooks || !config.trackhyggerenUrl || !config.trackhyggerenSecret) return;
+  if (!config.jobs.ebooks || !config.silotrackUrl || !config.silotrackSecret) return;
   (async () => {
     // Ready before anything matches, so no request has to build it in one go.
     if (!audioIndex) audioIndex = await buildAudioIndex(() => new Promise((r) => setImmediate(r))).catch(() => null);

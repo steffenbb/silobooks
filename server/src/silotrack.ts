@@ -1,7 +1,7 @@
 /**
- * Optional: push audiobook progress to TrackHyggeren (our Yamtrack fork) so books
- * show up as "In progress"/"Completed" there. The server side lives in TrackHyggeren
- * at POST {TRACKHYGGEREN_URL}/bridge/books/progress, authenticated with a shared secret.
+ * Optional: push audiobook progress to SiloTrack (our Yamtrack fork) so books
+ * show up as "In progress"/"Completed" there. The server side lives in SiloTrack
+ * at POST {SILOTRACK_URL}/bridge/books/progress, authenticated with a shared secret.
  * Updates are queued in `th_sync` and retried, so nothing is lost while either side is down.
  */
 import { config } from './config.ts';
@@ -10,7 +10,7 @@ import { logger } from './log.ts';
 import { thFetch } from './th.ts';
 import { sleep } from './util.ts';
 
-const log = logger('trackhyggeren');
+const log = logger('silotrack');
 
 export function queueProgress(absUserId: string, bookId: string, p: { progress: number; isFinished: boolean; currentTime: number }) {
   // Starting any version of a book takes the work off the reader's wish list.
@@ -62,10 +62,10 @@ async function flush() {
       });
       if (!res.ok) {
         const msg = `HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`;
-        // TrackHyggeren refused this one update (not a hiccup): note it and go on with the rest.
+        // SiloTrack refused this one update (not a hiccup): note it and go on with the rest.
         if (refusal(res.status)) {
           db.prepare('UPDATE th_sync SET sent_at = ?, last_error = ? WHERE abs_user_id = ? AND book_id = ? AND updated_at = ?').run(Date.now(), msg.slice(0, 300), r.abs_user_id, r.book_id, r.updated_at);
-          log.warn(`TrackHyggeren refused ${book.id}: ${msg}`);
+          log.warn(`SiloTrack refused ${book.id}: ${msg}`);
           continue;
         }
         throw new Error(msg);
@@ -85,7 +85,7 @@ function post(path: string, body: unknown) {
   return thFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), timeoutMs: 30_000 });
 }
 
-/** The book as TrackHyggeren knows it: an e-book is reported as its audiobook when there is one (one book there). */
+/** The book as SiloTrack knows it: an e-book is reported as its audiobook when there is one (one book there). */
 export function bookPayload(bookId: string) {
   const sameWork = db
     .prepare(
@@ -102,7 +102,7 @@ export function bookPayload(bookId: string) {
   return { id: reportId, title: b.title, author: b.author, narrator: b.narrator, year: b.published_year, duration: b.duration, isbn: e?.isbn ?? null, asin: e?.asin ?? null };
 }
 
-/** A free Danish book (LibriVox, lydbog.com or AI-read): TrackHyggeren matches it by title and author. */
+/** A free Danish book (LibriVox, lydbog.com or AI-read): SiloTrack matches it by title and author. */
 function freePayload(bookId: string) {
   const f = db
     .prepare(
@@ -114,7 +114,7 @@ function freePayload(bookId: string) {
   return { id: bookId, title: f.title, author: f.author, narrator: f.reader === 'AI-stemme' ? null : f.reader, year: f.year ? String(f.year) : null, duration: f.duration, isbn: null, asin: null };
 }
 
-/** "Want to read" changes, as Planned in TrackHyggeren (it never downgrades a book already started). */
+/** "Want to read" changes, as Planned in SiloTrack (it never downgrades a book already started). */
 async function flushPlans() {
   const rows = db
     .prepare(
@@ -138,7 +138,7 @@ async function flushPlans() {
         const msg = `HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`;
         if (refusal(res.status)) {
           done(msg.slice(0, 300));
-          log.warn(`TrackHyggeren refused plan for ${book.id}: ${msg}`);
+          log.warn(`SiloTrack refused plan for ${book.id}: ${msg}`);
           continue;
         }
         throw new Error(msg);
@@ -152,9 +152,9 @@ async function flushPlans() {
   }
 }
 
-export function startTrackhyggerenJob() {
-  if (!config.jobs.trackhyggeren || !config.trackhyggerenUrl || !config.trackhyggerenSecret) {
-    log.info('TrackHyggeren sync disabled (TRACKHYGGEREN_URL / TRACKHYGGEREN_BOOK_SECRET not set)');
+export function startSilotrackJob() {
+  if (!config.jobs.silotrack || !config.silotrackUrl || !config.silotrackSecret) {
+    log.info('SiloTrack sync disabled (SILOTRACK_URL / SILOTRACK_BOOK_SECRET not set)');
     return;
   }
   (async () => {
@@ -166,7 +166,7 @@ export function startTrackhyggerenJob() {
   })();
 }
 
-export function trackhyggerenStatus() {
+export function silotrackStatus() {
   const r = db.prepare('SELECT count(*) total, sum(sent_at IS NULL) pending, max(last_error) err FROM th_sync').get() as { total: number; pending: number | null; err: string | null };
-  return { enabled: !!(config.trackhyggerenUrl && config.trackhyggerenSecret), total: r.total, pending: r.pending ?? 0, lastError: r.err };
+  return { enabled: !!(config.silotrackUrl && config.silotrackSecret), total: r.total, pending: r.pending ?? 0, lastError: r.err };
 }

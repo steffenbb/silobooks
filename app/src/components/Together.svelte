@@ -10,21 +10,21 @@
 
   /**
    * The book with others: the films and series made from it, your score and your
-   * friends' (from TrackHyggeren), and recommending it to a friend there.
-   * Each part hides itself when there is nothing to show or TrackHyggeren is not reachable.
+   * friends' (from SiloTrack), and recommending it to a friend there.
+   * Each part hides itself when there is nothing to show or SiloTrack is not reachable.
    */
   let { id, finished = false }: { id: string; finished?: boolean } = $props();
 
   type Adaptation = { tmdb_id: number; kind: string; title: string; year: number | null; poster: string | null; in_silo: number; url: string | null };
   type Friend = { id: number; name: string; avatar: string | null; has_book_app: boolean };
-  const TRACKER = (import.meta.env.VITE_TRACKHYGGEREN_URL ?? '').replace(/\/+$/, '');
+  const TRACKER = (import.meta.env.VITE_SILOTRACK_URL ?? '').replace(/\/+$/, '');
 
   let screen = $state<Adaptation[]>([]);
   let mine = $state<number | null>(null);
   let friendsScores = $state<{ name: string; score: number }[]>([]);
   let connected = $state(false);
 
-  // Moods, in TrackHyggeren's tag keys: a chip opens the same mood in Discover.
+  // Moods, in SiloTrack's tag keys: a chip opens the same mood in Discover.
   let moods = $state<string[]>([]);
   let names = $state<Record<string, { da: string; en: string }>>({});
   onMount(() => {
@@ -51,7 +51,7 @@
       .catch(() => {});
   });
 
-  // ---- your score: five stars, two points each (TrackHyggeren keeps 0–10)
+  // ---- your score: five stars, two points each (SiloTrack keeps 0–10)
   const stars = $derived(mine == null ? 0 : Math.round(mine / 2));
   async function rate(n: number) {
     const before = mine;

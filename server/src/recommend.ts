@@ -83,7 +83,7 @@ export function recommend(opts: { finished: string[]; reading: string[]; userId?
   const seeds = seedsOf([...opts.finished, ...opts.reading]);
   if (!seeds.length) return { because: null, forYou: [] };
   const have = new Set<string>();
-  // Read before, elsewhere (TrackHyggeren): not suggested again.
+  // Read before, elsewhere (SiloTrack): not suggested again.
   for (const e of opts.exclude ?? []) {
     have.add(e.id);
     if (e.workKey) have.add(e.workKey);
