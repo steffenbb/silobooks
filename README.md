@@ -47,6 +47,7 @@ Copy [`.env.example`](.env.example) to `.env` and replace all placeholder values
 | `SILO_URL` | unset | Silo's own address (API v2) for e-books (e.g. `https://silo.example.com`) |
 | `BOOK_PUBLIC_URL` | unset | Public URL of this app (used for links, User-Agent and default VAPID contact) |
 | `VAPID_SUBJECT` | `BOOK_PUBLIC_URL` or example URL | Contact URL or `mailto:` address for Web Push (VAPID) |
+| `PUSH_ALLOWED_HOSTS` | unset | Extra comma-separated Web Push endpoint hostnames/suffixes allowed in addition to FCM, Mozilla, Apple and WNS (e.g. `push.example.com,*.push.example.org`) |
 | `BOOK_USER_AGENT` | `SiloBooks/1.0` (+ `BOOK_PUBLIC_URL` if set) | Outbound `User-Agent` header for metadata lookups |
 | `PORT` | `8080` | HTTP port |
 | `DATA_DIR` | `./data` (`/data` in Docker) | SQLite database; mount a volume here |

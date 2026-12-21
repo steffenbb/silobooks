@@ -35,6 +35,8 @@ import { deleteAnnotation, ebookFile, ebookInfo, listAnnotations, markEbookFinis
 import { queueProgress, startSilotrackJob, silotrackStatus } from './silotrack.ts';
 
 import { FOLLOW_KINDS, follow, followedNew, follows, inWishlist, isFollowing, markFollowsSeen, setWish, wishlist, type FollowKind } from './social.ts';
+import { clientIp, RateLimiter, rateLimit, rateLimitResponse } from './ratelimit.ts';
+import { isLocalOrIpHost, isSafePushEndpoint, sameSite, sanitizeProxyHeaders, securityHeaders } from './security.ts';
 
 const log = logger('http');
 const COOKIE = 'bh_sid';
@@ -47,48 +49,25 @@ function clampInt(raw: string | undefined, fallback: number, min: number, max: n
   return Math.max(min, Math.min(Math.trunc(n), max));
 }
 
-function isLocalOrIpHost(hostname: string) {
-  const h = hostname.toLowerCase();
-  return (
-    h === 'localhost' ||
-    h.endsWith('.localhost') ||
-    h.endsWith('.local') ||
-    h.endsWith('.internal') ||
-    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(h) ||
-    h.startsWith('[') ||
-    h.includes(':')
-  );
-}
+const loginLimiter = new RateLimiter({ max: 15, windowMs: 5 * 60_000 });
+const siloSessionLimiter = new RateLimiter({ max: 15, windowMs: 5 * 60_000 });
+const pushTestLimiter = new RateLimiter({ max: 5, windowMs: 60_000 });
+const syncCatalogLimiter = new RateLimiter({ max: 3, windowMs: 5 * 60_000 });
+const coverMissLimiter = new RateLimiter({ max: 60, windowMs: 60_000 });
 
-function isSafePushEndpoint(raw: string) {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'https:') return false;
-    if (u.port && u.port !== '443') return false;
-    return !isLocalOrIpHost(u.hostname);
-  } catch {
-    return false;
-  }
-}
-
-function sanitizeProxyHeaders(out: Headers) {
-  const ct = (out.get('content-type') ?? '').toLowerCase();
-  if (/(?:text\/html|image\/svg|xhtml|text\/xml|application\/xml|javascript)/.test(ct)) {
-    out.set('content-type', 'application/octet-stream');
-    out.set('content-disposition', 'attachment');
-  }
-  out.set('content-security-policy', "default-src 'none'; sandbox");
+function coverMissGate(c: Context) {
+  return () => {
+    const rl = coverMissLimiter.check(clientIp(c));
+    if (!rl.ok) return new Response(null, { status: 429, headers: { 'retry-after': String(rl.retryAfterSec) } });
+    return null;
+  };
 }
 
 type Env = { Variables: { session: Session } };
+const userKey = (c: Context<Env>) => c.get('session').absUserId;
 const app = new Hono<Env>();
 
-app.use('*', async (c, next) => {
-  await next();
-  c.header('X-Content-Type-Options', 'nosniff');
-  c.header('Referrer-Policy', 'same-origin');
-  if (!c.req.path.startsWith('/api/')) c.header('X-Frame-Options', 'DENY');
-});
+app.use('*', securityHeaders());
 
 // Bound request payload sizes to prevent memory exhaustion DoS.
 app.use('/api/auth/*', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'payload_too_large' }, 413) }));
@@ -115,7 +94,7 @@ app.use('/api/*', compress({ encoding: 'gzip', threshold: 1400 }));
 
 // ---------------- auth ----------------
 
-app.post('/api/auth/login', async (c) => {
+app.post('/api/auth/login', rateLimit(loginLimiter, clientIp), async (c) => {
   const { username, password } = await c.req.json<{ username?: string; password?: string }>().catch(() => ({}) as Record<string, string>);
   if (!username || !password) return c.json({ error: 'missing' }, 400);
   const r = await absLogin(username.trim(), password);
@@ -194,12 +173,6 @@ function copyHeaders(res: Response, out: Headers, names: string[]) {
     const v = res.headers.get(h);
     if (v) out.set(h, v);
   }
-}
-
-/** True when both hosts share the same registrable domain (last two labels), e.g. ab.x.xyz / dl.x.xyz. */
-function sameSite(a: string, b: string) {
-  const base = (h: string) => h.split('.').slice(-2).join('.');
-  return base(a) === base(b);
 }
 
 /** Your listening places and bookmarks, without the rest of Silo's (large) user record. */
@@ -331,11 +304,14 @@ app.get('/api/cover/:id', async (c) => {
       return !res.ok && url !== original ? fetch(original, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) }) : res;
     };
   } else load = () => fetch(`${config.absUrl}/api/items/${id}/cover?width=${w}&format=webp`, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) });
-  const out = await cover(id, w, load).catch((e) => {
+  const out = await cover(id, w, load, coverMissGate(c)).catch((e) => {
     log.warn(`cover ${id}: ${errText(e)}`);
     return null;
   });
-  if (out instanceof Response) return c.body(null, out.status === 404 || out.status === 403 ? 404 : 502);
+  if (out instanceof Response) {
+    if (out.status === 429) return rateLimitResponse(c, Number(out.headers.get('retry-after')) || 1);
+    return c.body(null, out.status === 404 || out.status === 403 ? 404 : 502);
+  }
   if (!out) return c.body(null, 502);
   return c.body(new Uint8Array(out), 200, { 'content-type': 'image/webp', 'cache-control': `public, max-age=${ttl}, stale-while-revalidate=2592000` });
 });
@@ -453,7 +429,7 @@ app.get('/api/silo/session', (c) => {
   const s = c.get('session');
   return c.json({ connected: hasSiloSession(s.absUserId), loginName: loginNameOf(s.absUserId) ?? s.username });
 });
-app.post('/api/silo/session', async (c) => {
+app.post('/api/silo/session', rateLimit(siloSessionLimiter, clientIp), async (c) => {
   const s = c.get('session');
   const { password, username } = await c.req.json<{ password?: string; username?: string }>().catch(() => ({}) as Record<string, string>);
   if (!password) return c.json({ error: 'missing' }, 400);
@@ -585,7 +561,7 @@ app.post('/api/push/status', async (c) => {
   return c.json({ subscribed: typeof b.endpoint === 'string' && isSubscribed(c.get('session').absUserId, b.endpoint) });
 });
 /** A test message to your own devices, from Settings. */
-app.post('/api/push/test', async (c) => {
+app.post('/api/push/test', rateLimit(pushTestLimiter, userKey), async (c) => {
   const n = await sendTo(c.get('session').absUserId, (lang) => ({
     title: 'SiloBooks',
     body: lang === 'da' ? 'Notifikationer virker. Du får besked om nye bøger fra dem, du følger.' : 'Notifications work. You will hear about new books from people you follow.',
@@ -793,8 +769,11 @@ app.get('/api/free/cover/:id{.+}', async (c) => {
   }
   const w = clampInt(c.req.query('w'), 400, 1, 1200);
   const key = `free-${createHash('sha1').update(id).digest('hex').slice(0, 20)}`;
-  const out = await cover(key, w, () => fetch(src, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) })).catch(() => null);
-  if (out instanceof Response) return c.body(null, out.status === 404 ? 404 : 502);
+  const out = await cover(key, w, () => fetch(src, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) }), coverMissGate(c)).catch(() => null);
+  if (out instanceof Response) {
+    if (out.status === 429) return rateLimitResponse(c, Number(out.headers.get('retry-after')) || 1);
+    return c.body(null, out.status === 404 ? 404 : 502);
+  }
   if (!out) return c.body(null, 502);
   return c.body(new Uint8Array(out), 200, { 'content-type': 'image/webp', 'cache-control': 'public, max-age=604800, stale-while-revalidate=2592000' });
 });
@@ -848,7 +827,7 @@ app.get('/api/free/:id{.+}', (c) => {
 app.get('/api/status', (c) =>
   c.json({ catalog: catalogStatus(), enrichment: enrichStatus(), danish: danishStatus(), popularity: popularityStatus(), silotrack: silotrackStatus(), tts: ttsStatus(), ebooks: ebookStatus() }),
 );
-app.post('/api/status/sync-catalog', (c) => {
+app.post('/api/status/sync-catalog', rateLimit(syncCatalogLimiter, userKey), (c) => {
   const s = c.get('session');
   syncCatalog(s).catch((e) => log.error('manual sync failed', e));
   return c.json({ started: true });

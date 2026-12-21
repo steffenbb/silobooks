@@ -30,7 +30,12 @@ const busy = new Map<string, Promise<Buffer | null>>();
  * The cover of `id` at width `w` as WebP, from disk or made now from `load`
  * (the original image, or null when there is none).
  */
-export async function cover(id: string, w: number, load: () => Promise<Response>): Promise<Buffer | null | Response> {
+export async function cover(
+  id: string,
+  w: number,
+  load: () => Promise<Response>,
+  beforeFetch?: () => Response | null,
+): Promise<Buffer | null | Response> {
   const step = stepFor(w);
   const file = join(dir, id.slice(-2), `${id}-${step}.webp`);
   const hit = await readFile(file).catch(() => null);
@@ -38,6 +43,8 @@ export async function cover(id: string, w: number, load: () => Promise<Response>
   const key = `${id}-${step}`;
   const running = busy.get(key);
   if (running) return running;
+  const blocked = beforeFetch?.();
+  if (blocked) return blocked;
   let upstream: Response | null = null;
   const job = (async () => {
     const res = await load();
