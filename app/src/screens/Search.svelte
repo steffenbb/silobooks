@@ -44,8 +44,8 @@
       downloaded = d.filter((x) => x.status === 'done');
       matchFree();
     });
-    api.get<{ books: FreeBook[] }>('/api/free').then((r) => {
-      freeAll = r.books;
+    cached('free', 600_000, () => api.get<{ books: FreeBook[] }>('/api/free').then((r) => r.books)).then((books) => {
+      freeAll = books;
       matchFree();
     }).catch(() => {});
     cached('genres', 3600_000, () => api.get<{ genres: { name: string; count: number }[] }>('/api/catalog/genres').then((r) => r.genres)).then((g) => (genres = g.slice(0, 14))).catch(() => {});

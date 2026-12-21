@@ -96,6 +96,37 @@ export function matchIn(idx: TitleIndex, title: string, authors: string | string
 
 let cachedIndex: { at: number; idx: TitleIndex } | null = null;
 
+async function ensureLocalIndex(): Promise<TitleIndex> {
+  if (cachedIndex && Date.now() - cachedIndex.at <= HOUR) return cachedIndex.idx;
+  const idx: TitleIndex = { full: new Map(), main: new Map() };
+  const pageStmt = db.prepare('SELECT rowid, id, title, author FROM books WHERE removed_at IS NULL AND rowid > ? ORDER BY rowid LIMIT 4000');
+  let after = 0;
+  for (;;) {
+    const rows = pageStmt.all(after) as { rowid: number; id: string; title: string; author: string | null }[];
+    if (!rows.length) break;
+    const part = buildIndex(rows);
+    for (const [k, v] of part.full) {
+      const list = idx.full.get(k);
+      if (list) list.push(...v);
+      else idx.full.set(k, v);
+    }
+    for (const [k, v] of part.main) {
+      const list = idx.main.get(k);
+      if (list) list.push(...v);
+      else idx.main.set(k, v);
+    }
+    after = rows[rows.length - 1]!.rowid;
+    if (rows.length < 4000) break;
+    await new Promise<void>((r) => setImmediate(r));
+  }
+  cachedIndex = { at: Date.now(), idx };
+  return idx;
+}
+
+function releaseLocalIndex() {
+  cachedIndex = null;
+}
+
 export function findLocal(title: string, authors: string | string[] | null | undefined): string[] {
   if (!cachedIndex || Date.now() - cachedIndex.at > HOUR) {
     const rows = db.prepare('SELECT id, title, author FROM books WHERE removed_at IS NULL').iterate() as Iterable<{ id: string; title: string; author: string | null }>;
@@ -196,14 +227,21 @@ export async function refreshAppleDenmark() {
   );
   const list = d?.feed?.results;
   if (!list?.length) return log.warn('Apple Books Denmark chart unavailable');
-  const ranks = new Map<string, number>();
-  list.forEach((e, i) => {
-    for (const id of findLocal(e.name, e.artistName)) if (!ranks.has(id)) ranks.set(id, i + 1);
-  });
-  replaceRanks('apple_dk_rank', ranks);
-  kvSet('popular.apple', JSON.stringify({ at: Date.now(), chart: list.length, found: ranks.size }));
-  const titles = list.filter((e) => findLocal(e.name, e.artistName).length).length;
-  log.info(`Apple Books Denmark: ${titles} of the top ${list.length} are in the library (${ranks.size} books with versions)`);
+  await ensureLocalIndex();
+  try {
+    const ranks = new Map<string, number>();
+    let titles = 0;
+    list.forEach((e, i) => {
+      const matched = findLocal(e.name, e.artistName);
+      if (matched.length) titles++;
+      for (const id of matched) if (!ranks.has(id)) ranks.set(id, i + 1);
+    });
+    replaceRanks('apple_dk_rank', ranks);
+    kvSet('popular.apple', JSON.stringify({ at: Date.now(), chart: list.length, found: ranks.size }));
+    log.info(`Apple Books Denmark: ${titles} of the top ${list.length} are in the library (${ranks.size} books with versions)`);
+  } finally {
+    releaseLocalIndex();
+  }
 }
 
 // Audible bestsellers by category (what sells now) -------------------------------
@@ -231,24 +269,29 @@ export function storeAudibleRating(bookId: string, p: AudibleProduct, rescoreNow
 export async function refreshTrending() {
   const cats = await getJson<{ categories?: { id: string; name: string }[] }>('https://api.audible.com/1.0/catalog/categories?categories_num_levels=1');
   if (!cats?.categories?.length) return log.warn('Audible categories unavailable');
-  const ranks = new Map<string, number>();
-  const rated = new Set<string>();
-  for (const c of cats.categories) {
-    const q = new URLSearchParams({ category_id: c.id, num_results: '50', products_sort_by: 'BestSellers', response_groups: 'product_desc,contributors,rating' });
-    const d = await getJson<{ products?: AudibleProduct[] }>(`https://api.audible.com/1.0/catalog/products?${q}`);
-    (d?.products ?? []).forEach((p, i) => {
-      if (!p.title) return;
-      for (const id of findLocal(p.title, p.authors?.map((a) => a.name) ?? [])) {
-        ranks.set(id, Math.min(ranks.get(id) ?? 99, i + 1));
-        storeAudibleRating(id, p, false);
-        rated.add(id);
-      }
-    });
+  await ensureLocalIndex();
+  try {
+    const ranks = new Map<string, number>();
+    const rated = new Set<string>();
+    for (const c of cats.categories) {
+      const q = new URLSearchParams({ category_id: c.id, num_results: '50', products_sort_by: 'BestSellers', response_groups: 'product_desc,contributors,rating' });
+      const d = await getJson<{ products?: AudibleProduct[] }>(`https://api.audible.com/1.0/catalog/products?${q}`);
+      (d?.products ?? []).forEach((p, i) => {
+        if (!p.title) return;
+        for (const id of findLocal(p.title, p.authors?.map((a) => a.name) ?? [])) {
+          ranks.set(id, Math.min(ranks.get(id) ?? 99, i + 1));
+          storeAudibleRating(id, p, false);
+          rated.add(id);
+        }
+      });
+    }
+    replaceRanks('trending_rank', ranks);
+    rescore(rated);
+    kvSet('popular.trending', JSON.stringify({ at: Date.now(), found: ranks.size }));
+    log.info(`Audible bestsellers: ${ranks.size} in the library across ${cats.categories.length} categories`);
+  } finally {
+    releaseLocalIndex();
   }
-  replaceRanks('trending_rank', ranks);
-  rescore(rated);
-  kvSet('popular.trending', JSON.stringify({ at: Date.now(), found: ranks.size }));
-  log.info(`Audible bestsellers: ${ranks.size} in the library across ${cats.categories.length} categories`);
 }
 
 // Open Library: most shelved works ---------------------------------------------
@@ -266,42 +309,47 @@ export async function refreshOpenLibrary() {
   const cp = JSON.parse(kvGet('popular.olCheckpoint') || 'null') as { run: number; page: number; found: number } | null;
   const run = cp && Date.now() - cp.run < 3 * DAY ? cp.run : Date.now();
   let found = cp && cp.run === run ? cp.found : 0;
-  for (let page = cp && cp.run === run ? cp.page : 1; page <= OL_PAGES; page++) {
-    const d = await getJson<{ docs?: { title?: string; author_name?: string[]; readinglog_count?: number }[] }>(
-      `https://openlibrary.org/search.json?q=*:*&sort=readinglog&limit=1000&page=${page}&fields=title,author_name,readinglog_count`,
-      6,
-    );
-    // An overloaded search can answer with an empty page; that is not the end of the list.
-    if (!d?.docs?.length) {
-      log.warn(`Open Library page ${page} unavailable; will resume later`);
-      kvSet('popular.olCheckpoint', JSON.stringify({ run, page, found }));
-      return;
-    }
-    const touched = new Set<string>();
-    tx(() => {
-      for (const w of d.docs!) {
-        if (!w.title || !w.readinglog_count) continue;
-        for (const id of findLocal(w.title, w.author_name ?? [])) {
-          setOl.run(id, w.readinglog_count, run);
-          touched.add(id);
-        }
+  await ensureLocalIndex();
+  try {
+    for (let page = cp && cp.run === run ? cp.page : 1; page <= OL_PAGES; page++) {
+      const d = await getJson<{ docs?: { title?: string; author_name?: string[]; readinglog_count?: number }[] }>(
+        `https://openlibrary.org/search.json?q=*:*&sort=readinglog&limit=1000&page=${page}&fields=title,author_name,readinglog_count`,
+        6,
+      );
+      // An overloaded search can answer with an empty page; that is not the end of the list.
+      if (!d?.docs?.length) {
+        log.warn(`Open Library page ${page} unavailable; will resume later`);
+        kvSet('popular.olCheckpoint', JSON.stringify({ run, page, found }));
+        return;
       }
-    });
-    rescore(touched);
-    prioritise(touched);
-    found += touched.size;
-    kvSet('popular.olCheckpoint', JSON.stringify({ run, page: page + 1, found }));
-    if (page % 5 === 0) log.info(`Open Library: ${page * 1000} works read, ${found} library books matched`);
-    if (d.docs.length < 1000) break;
-    await sleep(3000);
+      const touched = new Set<string>();
+      tx(() => {
+        for (const w of d.docs!) {
+          if (!w.title || !w.readinglog_count) continue;
+          for (const id of findLocal(w.title, w.author_name ?? [])) {
+            setOl.run(id, w.readinglog_count, run);
+            touched.add(id);
+          }
+        }
+      });
+      rescore(touched);
+      prioritise(touched);
+      found += touched.size;
+      kvSet('popular.olCheckpoint', JSON.stringify({ run, page: page + 1, found }));
+      if (page % 5 === 0) log.info(`Open Library: ${page * 1000} works read, ${found} library books matched`);
+      if (d.docs.length < 1000) break;
+      await sleep(3000);
+    }
+    // Works that fell out of the top list lose their count.
+    const stale = (db.prepare('SELECT book_id FROM popularity WHERE ol_at IS NOT NULL AND ol_at != ?').all(run) as { book_id: string }[]).map((r) => r.book_id);
+    db.prepare('UPDATE popularity SET ol_readers = NULL, ol_at = NULL WHERE ol_at IS NOT NULL AND ol_at != ?').run(run);
+    rescore(stale);
+    kvSet('popular.olCheckpoint', '');
+    kvSet('popular.ol', JSON.stringify({ at: Date.now(), found }));
+    log.info(`Open Library: done, ${found} library books matched`);
+  } finally {
+    releaseLocalIndex();
   }
-  // Works that fell out of the top list lose their count.
-  const stale = (db.prepare('SELECT book_id FROM popularity WHERE ol_at IS NOT NULL AND ol_at != ?').all(run) as { book_id: string }[]).map((r) => r.book_id);
-  db.prepare('UPDATE popularity SET ol_readers = NULL, ol_at = NULL WHERE ol_at IS NOT NULL AND ol_at != ?').run(run);
-  rescore(stale);
-  kvSet('popular.olCheckpoint', '');
-  kvSet('popular.ol', JSON.stringify({ at: Date.now(), found }));
-  log.info(`Open Library: done, ${found} library books matched`);
 }
 
 // Audible ratings for matched books, 50 per request --------------------------------

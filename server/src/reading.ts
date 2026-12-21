@@ -9,7 +9,7 @@
  */
 import type { Session } from './abs.ts';
 import { absJson } from './abs.ts';
-import { getBook, versionsOf } from './catalog.ts';
+import { getBook, getBooks, versionsOf } from './catalog.ts';
 import { db } from './db.ts';
 import { contentIdOf, isEbookId, markEbookRemoved, wantDetailOf } from './ebooks.ts';
 import { siloFetch, siloKeyFor, type SiloKey } from './silo.ts';
@@ -191,6 +191,12 @@ export async function ebookFile(s: Session, id: string, fileId: string, headers:
     const v = res.headers.get(h);
     if (v) out.set(h, v);
   }
+  const ct = (out.get('content-type') ?? '').toLowerCase();
+  if (/(?:text\/html|image\/svg|xhtml|javascript)/.test(ct)) {
+    out.set('content-type', 'application/octet-stream');
+    out.set('content-disposition', 'attachment');
+  }
+  out.set('content-security-policy', "default-src 'none'; sandbox");
   out.set('cache-control', 'private, max-age=3600');
   return new Response(res.body, { status: res.status, headers: out });
 }
@@ -251,14 +257,17 @@ export async function workPlace(s: Session, id: string): Promise<WorkPlace | nul
   const ids = versions.length ? versions.map((v) => v.id) : [id];
   const places: WorkPlace[] = [];
   const audio = ids.filter((x) => !isEbookId(x));
-  if (audio.length) {
-    const me = await absJson<{ mediaProgress?: { libraryItemId: string; progress: number; lastUpdate: number; isFinished: boolean; currentTime: number }[] }>(s, '/api/me').catch(() => null);
-    for (const m of me?.mediaProgress ?? []) {
-      if (audio.includes(m.libraryItemId) && (m.currentTime > 5 || m.isFinished)) places.push({ id: m.libraryItemId, format: 'audio', fraction: m.isFinished ? 1 : m.progress, updatedAt: m.lastUpdate, finished: m.isFinished });
-    }
+  const ebooks = ids.filter(isEbookId);
+  const [me, ebookPlaces] = await Promise.all([
+    audio.length
+      ? absJson<{ mediaProgress?: { libraryItemId: string; progress: number; lastUpdate: number; isFinished: boolean; currentTime: number }[] }>(s, '/api/me').catch(() => null)
+      : Promise.resolve(null),
+    Promise.all(ebooks.map(async (e) => ({ id: e, p: await placeOf(s, e) }))),
+  ]);
+  for (const m of me?.mediaProgress ?? []) {
+    if (audio.includes(m.libraryItemId) && (m.currentTime > 5 || m.isFinished)) places.push({ id: m.libraryItemId, format: 'audio', fraction: m.isFinished ? 1 : m.progress, updatedAt: m.lastUpdate, finished: m.isFinished });
   }
-  for (const e of ids.filter(isEbookId)) {
-    const p = await placeOf(s, e);
+  for (const { id: e, p } of ebookPlaces) {
     if (p && p.progress > 0) places.push({ id: e, format: 'ebook', fraction: p.progress, updatedAt: p.updatedAt, finished: p.progress >= 0.995 });
   }
   places.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -272,16 +281,22 @@ export const heldPlace = localPlace;
 /** The reader's e-books in progress, most recent first, for a "continue reading" shelf. */
 /** E-books you have finished, newest first. */
 export function finishedReading(s: Session, limit = 200) {
+  const lim = Math.max(1, Math.min(Math.trunc(limit) || 200, 200));
   const rows = db
     .prepare(
       `SELECT p.book_id, p.updated_at FROM ebook_progress p JOIN books b ON b.id = p.book_id
        WHERE p.abs_user_id = ? AND p.progress >= 0.995 AND b.removed_at IS NULL ORDER BY p.updated_at DESC LIMIT ?`,
     )
-    .all(s.absUserId, limit) as { book_id: string; updated_at: number }[];
-  return rows.map((r) => ({ book: getBook(r.book_id)!, progress: 1, updatedAt: r.updated_at })).filter((r) => r.book);
+    .all(s.absUserId, lim) as { book_id: string; updated_at: number }[];
+  const byId = getBooks(rows.map((r) => r.book_id));
+  return rows.flatMap((r) => {
+    const book = byId.get(r.book_id);
+    return book ? [{ book, progress: 1, updatedAt: r.updated_at }] : [];
+  });
 }
 
 export function readingNow(s: Session, limit = 20) {
+  const lim = Math.max(1, Math.min(Math.trunc(limit) || 20, 200));
   const rows = db
     .prepare(
       `SELECT p.book_id, p.progress, p.updated_at FROM ebook_progress p JOIN books b ON b.id = p.book_id
@@ -289,8 +304,12 @@ export function readingNow(s: Session, limit = 20) {
          AND NOT EXISTS (SELECT 1 FROM continue_hidden h WHERE h.abs_user_id = p.abs_user_id AND h.book_id = p.book_id AND h.hidden_at >= p.updated_at)
        ORDER BY p.updated_at DESC LIMIT ?`,
     )
-    .all(s.absUserId, limit) as { book_id: string; progress: number; updated_at: number }[];
-  return rows.map((r) => ({ book: getBook(r.book_id)!, progress: r.progress, updatedAt: r.updated_at })).filter((r) => r.book);
+    .all(s.absUserId, lim) as { book_id: string; progress: number; updated_at: number }[];
+  const byId = getBooks(rows.map((r) => r.book_id));
+  return rows.flatMap((r) => {
+    const book = byId.get(r.book_id);
+    return book ? [{ book, progress: r.progress, updatedAt: r.updated_at }] : [];
+  });
 }
 
 // ---------------- bookmarks and highlights (Silo annotations) ----------------

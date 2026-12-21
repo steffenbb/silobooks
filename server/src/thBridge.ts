@@ -6,7 +6,7 @@
  */
 import { Hono } from 'hono';
 import { config } from './config.ts';
-import { db, kvGet, kvSet } from './db.ts';
+import { db, kvGet, kvSet, tx } from './db.ts';
 import { getBook, search } from './catalog.ts';
 import { errText, logger } from './log.ts';
 import { thFetch } from './th.ts';
@@ -267,12 +267,12 @@ async function pullAdaptations(full = false) {
     const r = await thJson<{ rows: { work_key: string; tmdb_id: number; kind: string; title: string; year: number | null; poster: string | null; in_silo: boolean; url: string | null; confidence: number; updated_at: number }[]; next_since: string | number | null }>(
       `/bridge/books/adaptations?since=${encodeURIComponent(since)}&limit=2000`,
     );
-    db.exec('BEGIN');
-    for (const x of r.rows) {
-      put.run(x.work_key, x.tmdb_id, x.kind, x.title, x.year ?? null, x.poster ?? null, x.in_silo ? 1 : 0, x.url ?? null, x.confidence, x.updated_at ?? Date.now());
-      seen.add(`${x.work_key}|${x.tmdb_id}|${x.kind}`);
-    }
-    db.exec('COMMIT');
+    tx(() => {
+      for (const x of r.rows) {
+        put.run(x.work_key, x.tmdb_id, x.kind, x.title, x.year ?? null, x.poster ?? null, x.in_silo ? 1 : 0, x.url ?? null, x.confidence, x.updated_at ?? Date.now());
+        seen.add(`${x.work_key}|${x.tmdb_id}|${x.kind}`);
+      }
+    });
     n += r.rows.length;
     if (r.next_since == null || String(r.next_since) === since) {
       complete = true;
@@ -286,12 +286,12 @@ async function pullAdaptations(full = false) {
   if (full && complete && seen.size) {
     const all = db.prepare('SELECT work_key, tmdb_id, kind FROM adaptations').all() as { work_key: string; tmdb_id: number; kind: string }[];
     const del = db.prepare('DELETE FROM adaptations WHERE work_key = ? AND tmdb_id = ? AND kind = ?');
-    db.exec('BEGIN');
-    for (const a of all) if (!seen.has(`${a.work_key}|${a.tmdb_id}|${a.kind}`)) {
-      del.run(a.work_key, a.tmdb_id, a.kind);
-      removed++;
-    }
-    db.exec('COMMIT');
+    tx(() => {
+      for (const a of all) if (!seen.has(`${a.work_key}|${a.tmdb_id}|${a.kind}`)) {
+        del.run(a.work_key, a.tmdb_id, a.kind);
+        removed++;
+      }
+    });
     kvSet('th.adaptations.fullAt', String(Date.now()));
   }
   if (n || removed) log.info(`adaptations: ${n} rows${full ? ' (full pass)' : ''}${removed ? `, ${removed} dropped` : ''}`);
@@ -307,12 +307,12 @@ async function pullPeople() {
   let n = 0;
   for (let page = 0; page < 200; page++) {
     const r = await thJson<{ people: { name: string; tmdb_id: number; image: string | null; url: string }[]; next_since: string | number | null }>(`/bridge/people/authors?since=${encodeURIComponent(since)}`);
-    db.exec('BEGIN');
-    for (const p of r.people) {
-      const key = authorKeys(p.name)[0];
-      if (key) put.run(key, p.name, p.tmdb_id, p.image ?? null, p.url ?? null, Date.now());
-    }
-    db.exec('COMMIT');
+    tx(() => {
+      for (const p of r.people) {
+        const key = authorKeys(p.name)[0];
+        if (key) put.run(key, p.name, p.tmdb_id, p.image ?? null, p.url ?? null, Date.now());
+      }
+    });
     n += r.people.length;
     if (r.next_since == null || String(r.next_since) === since) break;
     since = String(r.next_since);

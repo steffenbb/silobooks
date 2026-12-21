@@ -86,6 +86,10 @@ async function loadCached<T>(key: string, load: () => Promise<T>): Promise<T> {
     const data = await load();
     // An empty list is usually "not ready yet" (e.g. catalogue still syncing): do not keep it.
     if (Array.isArray(data) && !data.length) return data;
+    if (mem.size >= 250) {
+      const oldest = mem.keys().next().value;
+      if (oldest !== undefined) mem.delete(oldest);
+    }
     mem.set(key, { at: Date.now(), data });
     const entry = JSON.stringify({ at: Date.now(), data });
     try {
@@ -183,11 +187,20 @@ export function clearUserCache() {
   const drop: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (k && (k.startsWith('bh.c.') || ['bh.progress', 'bh.last', 'bh.recent', 'bh.ebook.places'].includes(k))) drop.push(k);
+    if (
+      k &&
+      (k.startsWith('bh.c.') ||
+        k.startsWith('bh.ann.') ||
+        k.startsWith('bh.loc.') ||
+        ['bh.progress', 'bh.last', 'bh.recent', 'bh.ebook.places', 'bh.recs.sig'].includes(k))
+    ) {
+      drop.push(k);
+    }
   }
   for (const k of drop) localStorage.removeItem(k);
   localStorage.removeItem(INDEX);
   index = {};
+  if (typeof caches !== 'undefined') void caches.delete('bh-ebooks-v1').catch(() => {});
 }
 
 if (typeof localStorage !== 'undefined') {

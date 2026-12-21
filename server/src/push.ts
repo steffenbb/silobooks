@@ -46,6 +46,12 @@ export function subscribe(userId: string, sub: PushSub, lang: string) {
     `INSERT INTO push_subs (endpoint, abs_user_id, p256dh, auth, lang, created_at) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(endpoint) DO UPDATE SET abs_user_id = excluded.abs_user_id, p256dh = excluded.p256dh, auth = excluded.auth, lang = excluded.lang`,
   ).run(sub.endpoint, userId, sub.keys.p256dh, sub.keys.auth, lang === 'en' ? 'en' : 'da', Date.now());
+  // Keep at most 20 devices per reader (oldest pruned) to prevent amplification abuse.
+  db.prepare(
+    `DELETE FROM push_subs WHERE abs_user_id = ? AND endpoint NOT IN (
+       SELECT endpoint FROM push_subs WHERE abs_user_id = ? ORDER BY created_at DESC LIMIT 20
+     )`,
+  ).run(userId, userId);
   // From now on: books added before this are not news.
   db.prepare('INSERT OR IGNORE INTO push_state (abs_user_id, follows_at) VALUES (?, ?)').run(userId, Date.now());
 }

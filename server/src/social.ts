@@ -2,7 +2,7 @@
 // want to read or listen to (sent to TrackHyggeren as Planned).
 
 import { db } from './db.ts';
-import { getBook, toCard, whoCondition, LIST_COLS, LIST_FROM, type BookRow } from './catalog.ts';
+import { getBooks, toCard, whoCondition, LIST_COLS, LIST_FROM, type BookRow } from './catalog.ts';
 import { collapseVersions } from './works.ts';
 
 export type FollowKind = 'author' | 'series' | 'narrator';
@@ -54,7 +54,8 @@ export function markFollowsSeen(userId: string) {
 
 export function wishlist(userId: string) {
   const ids = db.prepare('SELECT book_id FROM wishlist WHERE abs_user_id = ? ORDER BY created_at DESC').all(userId) as { book_id: string }[];
-  return ids.map((r) => getBook(r.book_id)).filter((b): b is NonNullable<typeof b> => !!b && !b.removed);
+  const byId = getBooks(ids.map((r) => r.book_id));
+  return ids.map((r) => byId.get(r.book_id)).filter((b): b is NonNullable<typeof b> => !!b && !b.removed);
 }
 
 export function inWishlist(userId: string, bookId: string) {

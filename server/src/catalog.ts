@@ -521,11 +521,25 @@ export function genres(): { name: string; count: number }[] {
   return data;
 }
 
+const getBookStmt = db.prepare(`SELECT ${LIST_COLS}, b.description, b.publisher FROM ${LIST_FROM} WHERE b.id = ?`);
+
 export function getBook(id: string) {
-  const r = db
-    .prepare(`SELECT ${LIST_COLS}, b.description, b.publisher FROM ${LIST_FROM} WHERE b.id = ?`)
-    .get(id) as (BookRow & { description: string | null; publisher: string | null }) | undefined;
+  const r = getBookStmt.get(id) as (BookRow & { description: string | null; publisher: string | null }) | undefined;
   return r ? { ...toCard(r), description: r.description, publisher: r.publisher } : null;
+}
+
+/** Batch lookup for many book IDs at once (replaces N+1 getBook loops). */
+export function getBooks(ids: string[]) {
+  const unique = [...new Set(ids)];
+  const map = new Map<string, NonNullable<ReturnType<typeof getBook>>>();
+  for (let i = 0; i < unique.length; i += 200) {
+    const chunk = unique.slice(i, i + 200);
+    const rows = db
+      .prepare(`SELECT ${LIST_COLS}, b.description, b.publisher FROM ${LIST_FROM} WHERE b.id IN (${chunk.map(() => '?').join(',')})`)
+      .all(...chunk) as unknown as (BookRow & { description: string | null; publisher: string | null })[];
+    for (const r of rows) map.set(r.id, { ...toCard(r), description: r.description, publisher: r.publisher });
+  }
+  return map;
 }
 
 /** Every available version of the work this book belongs to, the book itself included. */
@@ -609,16 +623,29 @@ export function nextInSeries(id: string, userId?: string) {
  * For books the user has progress in: the version they chose instead, where
  * they chose another one. Used to show the chosen version in "continue listening".
  */
-export function resolvePreferred(ids: string[], userId: string) {
+export function resolvePreferred(ids: string[], userId: string, knownKeys?: Record<string, string>) {
   const prefs = preferences(userId);
   const out: Record<string, ReturnType<typeof toCard>> = {};
-  if (!prefs.size) return out;
-  const keyOf = db.prepare('SELECT work_key FROM books WHERE id = ?');
-  for (const id of ids.slice(0, 200)) {
-    const k = (keyOf.get(id) as { work_key: string | null } | undefined)?.work_key;
+  const slice = ids.slice(0, 200);
+  if (!prefs.size || !slice.length) return out;
+  let keyMap = knownKeys;
+  if (!keyMap) {
+    keyMap = {};
+    const rows = db
+      .prepare(`SELECT id, work_key FROM books WHERE id IN (${slice.map(() => '?').join(',')}) AND work_key IS NOT NULL`)
+      .all(...slice) as { id: string; work_key: string }[];
+    for (const r of rows) keyMap[r.id] = r.work_key;
+  }
+  const wantedPrefs: [string, string][] = [];
+  for (const id of slice) {
+    const k = keyMap[id];
     const pref = k ? prefs.get(k) : undefined;
-    if (!pref || pref === id) continue;
-    const card = getBook(pref);
+    if (pref && pref !== id) wantedPrefs.push([id, pref]);
+  }
+  if (!wantedPrefs.length) return out;
+  const prefBooks = getBooks(wantedPrefs.map(([, pref]) => pref));
+  for (const [id, pref] of wantedPrefs) {
+    const card = prefBooks.get(pref);
     if (card && !card.removed) out[id] = card;
   }
   return out;
@@ -645,7 +672,9 @@ export function popularList(list: PopularList, opts: { genre?: string; limit?: n
   }
   // From the chart (an inner join): a few hundred charted books, not a walk through every book.
   const from = `popularity pop JOIN books b ON b.id = pop.book_id LEFT JOIN danish d ON d.book_id = b.id AND d.status = 'found'`;
-  return pageOf(`SELECT ${LIST_COLS} FROM ${from} WHERE ${where.join(' AND ')} ORDER BY ${l.order}`, args, Math.min(opts.limit ?? 30, 100), opts.offset ?? 0, opts.userId);
+  const lim = Math.max(1, Math.min(Math.trunc(opts.limit ?? 30) || 30, 100));
+  const off = Math.max(0, Math.trunc(opts.offset ?? 0) || 0);
+  return pageOf(`SELECT ${LIST_COLS} FROM ${from} WHERE ${where.join(' AND ')} ORDER BY ${l.order}`, args, lim, off, opts.userId);
 }
 
 /**
@@ -653,12 +682,14 @@ export function popularList(list: PopularList, opts: { genre?: string; limit?: n
  * versions collapse; `next` is the offset to ask for the following page.
  */
 function pageOf(sql: string, args: (string | number)[], limit: number, offset: number, userId?: string) {
-  const rows = db.prepare(`${sql} LIMIT ? OFFSET ?`).all(...args, limit * 3, offset) as unknown as BookRow[];
+  const safeLimit = Math.max(1, Math.min(Math.trunc(limit) || 40, 200));
+  const safeOffset = Math.max(0, Math.trunc(offset) || 0);
+  const rows = db.prepare(`${sql} LIMIT ? OFFSET ?`).all(...args, safeLimit * 3, safeOffset) as unknown as BookRow[];
   const cards = collapseVersions(rows.map(toCard), userId);
-  const results = cards.slice(0, limit);
+  const results = cards.slice(0, safeLimit);
   const last = results[results.length - 1];
   const used = last ? rows.findIndex((r) => r.id === last.id) + 1 : 0;
-  const next = rows.length < limit * 3 && cards.length <= limit ? null : offset + Math.max(used, 1);
+  const next = rows.length < safeLimit * 3 && cards.length <= safeLimit ? null : safeOffset + Math.max(used, 1);
   return { results, next };
 }
 

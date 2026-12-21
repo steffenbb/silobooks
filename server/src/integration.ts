@@ -322,7 +322,7 @@ const worksIsbns = db.prepare(
 );
 integration.get('/works', (c) => {
   const after = c.req.query('after') ?? '';
-  const limit = Math.min(Number(c.req.query('limit')) || 2000, 2000);
+  const limit = Math.max(1, Math.min(Math.trunc(Number(c.req.query('limit'))) || 2000, 2000));
   const end = (worksEnd.get(after, limit) as { k: string | null }).k;
   if (!end) return c.json({ works: [], next: null });
   type R = { work_key: string; id: string; title: string; author: string | null; published_year: string | null; series_name: string | null; format: string; popularity: number | null };

@@ -1,6 +1,7 @@
 import { recommend } from './recommend.ts';
 import { createHash } from 'node:crypto';
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { publicKey, subscribe, unsubscribe, isSubscribed, sendTo, startPushJob, type PushSub } from './push.ts';
@@ -11,17 +12,17 @@ import { isMood, MOODS, moodsOf, moodStatus, startMoodJob } from './moods.ts';
 import { integration, setHealth } from './integration.ts';
 import { bridge, finishedElsewhere, adaptationsOf, personLink, queueRating, startBridgeJob } from './thBridge.ts';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from './config.ts';
-import { db } from './db.ts';
+import { db, tx } from './db.ts';
 import { seal, newId } from './crypto.ts';
 import { errText, logger } from './log.ts';
 import { connectSilo, disconnectSilo, hasSiloSession } from './siloSession.ts';
 import { siloKeyFor } from './silo.ts';
 import { cover, startCoverSweep } from './covers.ts';
 import { absFetch, absJson, absLogin, AbsAuthError, loadSession, serviceSession, type Session } from './abs.ts';
-import { fetchMissing, browse, catalogCount, fillTags, catalogStatus, genres, getBook, search, seriesBooks, nextInSeries, personSummary, startCatalogJob, syncCatalog, versionsOf, resolvePreferred, popularList, verifyBooks, startRemovalCheckJob, alternativesTo, type PopularList, type Sort } from './catalog.ts';
+import { fetchMissing, browse, catalogCount, fillTags, catalogStatus, genres, getBook, getBooks, search, seriesBooks, nextInSeries, personSummary, startCatalogJob, syncCatalog, versionsOf, resolvePreferred, popularList, verifyBooks, startRemovalCheckJob, alternativesTo, type PopularList, type Sort } from './catalog.ts';
 import { popularityStatus, startPopularityJob } from './popularity.ts';
 import { backfillWorks, preferences, setPreference } from './works.ts';
 import { bumpPriority, enrichBook, enrichStatus, getEnrichment, startEnrichJob } from './enrich.ts';
@@ -39,6 +40,46 @@ const log = logger('http');
 const COOKIE = 'bh_sid';
 const SESSION_DAYS = 180;
 
+function clampInt(raw: string | undefined, fallback: number, min: number, max: number) {
+  if (raw == null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(Math.trunc(n), max));
+}
+
+function isLocalOrIpHost(hostname: string) {
+  const h = hostname.toLowerCase();
+  return (
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(h) ||
+    h.startsWith('[') ||
+    h.includes(':')
+  );
+}
+
+function isSafePushEndpoint(raw: string) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:') return false;
+    if (u.port && u.port !== '443') return false;
+    return !isLocalOrIpHost(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeProxyHeaders(out: Headers) {
+  const ct = (out.get('content-type') ?? '').toLowerCase();
+  if (/(?:text\/html|image\/svg|xhtml|text\/xml|application\/xml|javascript)/.test(ct)) {
+    out.set('content-type', 'application/octet-stream');
+    out.set('content-disposition', 'attachment');
+  }
+  out.set('content-security-policy', "default-src 'none'; sandbox");
+}
+
 type Env = { Variables: { session: Session } };
 const app = new Hono<Env>();
 
@@ -48,6 +89,11 @@ app.use('*', async (c, next) => {
   c.header('Referrer-Policy', 'same-origin');
   if (!c.req.path.startsWith('/api/')) c.header('X-Frame-Options', 'DENY');
 });
+
+// Bound request payload sizes to prevent memory exhaustion DoS.
+app.use('/api/auth/*', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'payload_too_large' }, 413) }));
+app.use('/api/integration/*', bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => c.json({ error: 'payload_too_large' }, 413) }));
+app.use('/api/*', bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: 'payload_too_large' }, 413) }));
 
 // How long the server sits busy before it can answer (background jobs run on the same thread).
 const loop = monitorEventLoopDelay({ resolution: 20 });
@@ -135,7 +181,7 @@ app.get('/api/auth/me', (c) => {
 
 const PASS_REQ = ['range', 'if-range', 'if-none-match', 'if-modified-since', 'content-type', 'accept'];
 const PASS_RES = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified', 'cache-control', 'content-disposition'];
-const BLOCKED = /^\/(api\/(users|backups|notifications|tasks|logger|settings|cache|filesystem|tools|watcher|emails|custom-metadata-providers|auth-settings)|auth\/|login|logout|init)/;
+const BLOCKED = /^\/(api\/(users|backups|notifications|tasks|logger|settings|cache|filesystem|tools|watcher|emails|custom-metadata-providers|auth-settings)|auth\/|login|logout|init)/i;
 
 /**
  * Copy upstream headers. fetch() transparently decompresses gzip/br bodies, so an upstream
@@ -173,8 +219,16 @@ app.get('/api/me/lite', async (c) => {
 app.all('/api/abs/*', async (c) => {
   const s = c.get('session');
   const url = new URL(c.req.url);
-  const path = url.pathname.replace(/^\/api\/abs/, '') + url.search;
-  if (BLOCKED.test(path)) return c.json({ error: 'not allowed' }, 403);
+  const rawPathname = url.pathname.replace(/^\/api\/abs/, '').replace(/\/{2,}/g, '/') || '/';
+  let decodedPathname: string;
+  try {
+    decodedPathname = decodeURIComponent(rawPathname).replace(/\/{2,}/g, '/');
+  } catch {
+    return c.json({ error: 'bad path' }, 400);
+  }
+  if (/(^|\/)\.\.(\/|$)/.test(rawPathname) || /(^|\/)\.\.(\/|$)/.test(decodedPathname)) return c.json({ error: 'bad path' }, 400);
+  if (BLOCKED.test(rawPathname) || BLOCKED.test(decodedPathname)) return c.json({ error: 'not allowed' }, 403);
+  const path = rawPathname + url.search;
   const method = c.req.method;
   const headers: Record<string, string> = {};
   for (const h of PASS_REQ) {
@@ -188,20 +242,27 @@ app.all('/api/abs/*', async (c) => {
 
   let res = await absFetch(s, path, { method, headers, body, signal: c.req.raw.signal });
   // Silo answers audio requests with a redirect to its download host (signed URL, no CORS).
-  // Follow it here so the browser gets same-origin bytes it can stream and cache.
-  const loc = res.headers.get('location');
-  if (res.status >= 300 && res.status < 400 && loc && /^\/api\/items\/[^/]+\/file\//.test(path)) {
-    const target = new URL(loc, config.absUrl);
-    if (target.protocol !== 'https:' || !sameSite(target.hostname, new URL(config.absUrl).hostname)) return c.json({ error: 'bad redirect' }, 502);
+  // Follow redirects manually (up to 5 hops), re-validating https + sameSite on every hop.
+  if (res.status >= 300 && res.status < 400 && res.headers.get('location') && /^\/api\/items\/[^/]+\/file\//.test(path)) {
+    const absHost = new URL(config.absUrl).hostname;
     const fh: Record<string, string> = { 'User-Agent': config.userAgent };
     for (const h of ['range', 'if-range']) {
       const v = c.req.header(h);
       if (v) fh[h] = v;
     }
-    res = await fetch(target, { method: method === 'HEAD' ? 'HEAD' : 'GET', headers: fh, signal: c.req.raw.signal });
+    let currentUrl = new URL(config.absUrl);
+    for (let hop = 0; hop < 5 && res.status >= 300 && res.status < 400 && res.headers.get('location'); hop++) {
+      const target = new URL(res.headers.get('location')!, currentUrl);
+      if (target.protocol !== 'https:' || isLocalOrIpHost(target.hostname) || !sameSite(target.hostname, absHost)) {
+        return c.json({ error: 'bad redirect' }, 502);
+      }
+      currentUrl = target;
+      res = await fetch(target, { method: method === 'HEAD' ? 'HEAD' : 'GET', headers: fh, redirect: 'manual', signal: c.req.raw.signal });
+    }
   }
   const out = new Headers();
   copyHeaders(res, out, PASS_RES);
+  sanitizeProxyHeaders(out);
   if (/^\/api\/items\/[^/]+\/(file|cover)|^\/public\/session/.test(path)) out.set('cache-control', 'private, max-age=3600');
   else out.set('cache-control', 'no-store');
   return new Response(method === 'HEAD' ? null : res.body, { status: res.status, headers: out });
@@ -245,8 +306,9 @@ app.post('/api/diag', async (c) => {
 
 app.post('/api/progress-hook', async (c) => {
   const s = c.get('session');
-  const j = await c.req.json<{ bookId: string; progress: number; isFinished: boolean; currentTime: number }>();
-  if (j?.bookId) queueProgress(s.absUserId, j.bookId, j);
+  const j = await c.req.json<{ bookId?: string; progress?: number; isFinished?: boolean; currentTime?: number }>().catch(() => null);
+  if (!j) return c.json({ error: 'bad-request' }, 400);
+  if (j.bookId) queueProgress(s.absUserId, j.bookId, { progress: Number(j.progress) || 0, isFinished: !!j.isFinished, currentTime: Number(j.currentTime) || 0 });
   return c.json({ ok: true });
 });
 
@@ -254,7 +316,7 @@ app.post('/api/progress-hook', async (c) => {
 app.get('/api/cover/:id', async (c) => {
   const id = c.req.param('id');
   if (!/^[\w-]+$/.test(id)) return c.text('bad id', 400);
-  const w = Math.min(Number(c.req.query('w')) || 400, 1200);
+  const w = clampInt(c.req.query('w'), 400, 1, 1200);
   let ttl = 604800;
   let load: () => Promise<Response>;
   if (isEbookId(id)) {
@@ -265,10 +327,10 @@ app.get('/api/cover/:id', async (c) => {
     const url = w > 300 ? original.replace('/w300.', '/w500.') : original;
     ttl = 86400;
     load = async () => {
-      const res = await fetch(url, { headers: { 'User-Agent': config.userAgent } });
-      return !res.ok && url !== original ? fetch(original, { headers: { 'User-Agent': config.userAgent } }) : res;
+      const res = await fetch(url, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) });
+      return !res.ok && url !== original ? fetch(original, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) }) : res;
     };
-  } else load = () => fetch(`${config.absUrl}/api/items/${id}/cover?width=${w}&format=webp`, { headers: { 'User-Agent': config.userAgent } });
+  } else load = () => fetch(`${config.absUrl}/api/items/${id}/cover?width=${w}&format=webp`, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) });
   const out = await cover(id, w, load).catch((e) => {
     log.warn(`cover ${id}: ${errText(e)}`);
     return null;
@@ -283,7 +345,7 @@ app.get('/api/cover/:id', async (c) => {
 app.get('/api/catalog/search', (c) => {
   const q = c.req.query('q') ?? '';
   const format = c.req.query('format');
-  return c.json(search(q, Math.min(Number(c.req.query('limit')) || 30, 100), Number(c.req.query('offset')) || 0, c.get('session').absUserId, format === 'audio' || format === 'ebook' ? format : undefined));
+  return c.json(search(q, clampInt(c.req.query('limit'), 30, 1, 100), clampInt(c.req.query('offset'), 0, 0, 100_000), c.get('session').absUserId, format === 'audio' || format === 'ebook' ? format : undefined));
 });
 
 app.get('/api/catalog/browse', (c) =>
@@ -299,8 +361,8 @@ app.get('/api/catalog/browse', (c) =>
       tags: (c.req.query('tags') ?? '').split(',').filter(isMood),
       danish: c.req.query('danish') === '1',
       known: c.req.query('known') === '1',
-      limit: Number(c.req.query('limit')) || 40,
-      offset: Number(c.req.query('offset')) || 0,
+      limit: clampInt(c.req.query('limit'), 40, 1, 200),
+      offset: clampInt(c.req.query('offset'), 0, 0, 100_000),
       userId: c.get('session').absUserId,
     }),
   ),
@@ -310,8 +372,8 @@ app.get('/api/popular/:list', (c) =>
   c.json(
     popularList(c.req.param('list') as PopularList, {
       genre: c.req.query('genre') || undefined,
-      limit: Number(c.req.query('limit')) || 30,
-      offset: Number(c.req.query('offset')) || 0,
+      limit: clampInt(c.req.query('limit'), 30, 1, 100),
+      offset: clampInt(c.req.query('offset'), 0, 0, 100_000),
       userId: c.get('session').absUserId,
     }),
   ),
@@ -357,7 +419,7 @@ const readingError = (c: Context, e: unknown) => {
   throw e;
 };
 
-app.get('/api/ebooks/reading', (c) => c.json({ items: readingNow(c.get('session'), Math.min(Number(c.req.query('limit')) || 20, 200)) }));
+app.get('/api/ebooks/reading', (c) => c.json({ items: readingNow(c.get('session'), clampInt(c.req.query('limit'), 20, 1, 200)) }));
 app.get('/api/ebooks/finished', (c) => c.json({ items: finishedReading(c.get('session')) }));
 
 /** Catalogue cards for many books at once (the library's lists), instead of one request each. */
@@ -365,16 +427,18 @@ app.post('/api/books/cards', async (c) => {
   const { ids } = await c.req.json<{ ids?: unknown }>().catch(() => ({ ids: [] }));
   const cards: Record<string, ReturnType<typeof getBook>> = {};
   const wanted = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string' && /^[\w-]+$/.test(x)).slice(0, 500) : [];
+  const found = getBooks(wanted);
   const missing: string[] = [];
   for (const id of wanted) {
-    const b = getBook(id);
+    const b = found.get(id);
     if (b) cards[id] = b;
     else if (!isEbookId(id)) missing.push(id);
   }
   if (missing.length) {
     await fetchMissing(c.get('session'), missing);
+    const fetched = getBooks(missing);
     for (const id of missing) {
-      const b = getBook(id);
+      const b = fetched.get(id);
       if (b) cards[id] = b;
     }
   }
@@ -507,7 +571,7 @@ app.get('/api/push/key', (c) => c.json({ key: publicKey() }));
 app.post('/api/push/subscribe', async (c) => {
   const b = await c.req.json<{ subscription?: PushSub; lang?: string }>().catch(() => ({}) as { subscription?: PushSub; lang?: string });
   const sub = b.subscription;
-  if (!sub || typeof sub.endpoint !== 'string' || !/^https:\/\//.test(sub.endpoint) || typeof sub.keys?.p256dh !== 'string' || typeof sub.keys?.auth !== 'string') return c.json({ error: 'bad-request' }, 400);
+  if (!sub || typeof sub.endpoint !== 'string' || !isSafePushEndpoint(sub.endpoint) || typeof sub.keys?.p256dh !== 'string' || typeof sub.keys?.auth !== 'string') return c.json({ error: 'bad-request' }, 400);
   subscribe(c.get('session').absUserId, sub, b.lang ?? 'da');
   return c.json({ ok: true });
 });
@@ -533,7 +597,7 @@ app.post('/api/push/test', async (c) => {
 
 app.get('/api/follows/new', (c) => {
   const u = c.get('session').absUserId;
-  return c.json({ results: followedNew(u, Math.min(Number(c.req.query('limit')) || 30, 60)) });
+  return c.json({ results: followedNew(u, clampInt(c.req.query('limit'), 30, 1, 60)) });
 });
 app.post('/api/follows/seen', (c) => {
   markFollowsSeen(c.get('session').absUserId);
@@ -588,14 +652,15 @@ app.get('/api/books/:id/place', async (c) => c.json({ place: await workPlace(c.g
 app.post('/api/works/resolve', async (c) => {
   const { ids } = await c.req.json<{ ids?: string[] }>().catch(() => ({ ids: [] as string[] }));
   const list = Array.isArray(ids) ? ids.filter((x) => typeof x === 'string').slice(0, 200) : [];
-  const keyOf = db.prepare('SELECT work_key FROM books WHERE id = ?');
   const keys: Record<string, string> = {};
-  for (const id of list) {
-    const k = (keyOf.get(id) as { work_key: string | null } | undefined)?.work_key;
-    if (k) keys[id] = k;
+  if (list.length) {
+    const rows = db
+      .prepare(`SELECT id, work_key FROM books WHERE id IN (${list.map(() => '?').join(',')}) AND work_key IS NOT NULL`)
+      .all(...list) as { id: string; work_key: string }[];
+    for (const r of rows) keys[r.id] = r.work_key;
   }
   // keys: the work of each book, so the app shows one card per work when you both listen and read.
-  return c.json({ map: resolvePreferred(list, c.get('session').absUserId), keys });
+  return c.json({ map: resolvePreferred(list, c.get('session').absUserId, keys), keys });
 });
 
 app.put('/api/books/:id/preferred', (c) => {
@@ -630,13 +695,15 @@ app.post('/api/activity/listen', async (c) => {
   );
   const u = c.get('session').absUserId;
   let n = 0;
-  for (const [d, sec] of Object.entries(b.days ?? {}).slice(0, 800)) {
-    const v = Math.round(Number(sec));
-    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && v > 0 && v <= 86400) {
-      put.run(u, d, v);
-      n++;
+  tx(() => {
+    for (const [d, sec] of Object.entries(b.days ?? {}).slice(0, 800)) {
+      const v = Math.round(Number(sec));
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d) && v > 0 && v <= 86400) {
+        put.run(u, d, v);
+        n++;
+      }
     }
-  }
+  });
   return c.json({ ok: true, n });
 });
 app.get('/api/activity', (c) => {
@@ -667,9 +734,15 @@ app.get('/api/home', (c) => {
   });
 });
 
-app.get('/api/catalog/genres', (c) => c.json({ genres: genres() }));
+app.get('/api/catalog/genres', (c) => {
+  c.header('cache-control', 'private, max-age=600');
+  return c.json({ genres: genres() });
+});
 /** How many books there are, for the search page (the full status is much heavier). */
-app.get('/api/catalog/count', (c) => c.json(catalogCount()));
+app.get('/api/catalog/count', (c) => {
+  c.header('cache-control', 'private, max-age=300');
+  return c.json(catalogCount());
+});
 
 app.get('/api/books/:id/meta', async (c) => {
   const id = c.req.param('id');
@@ -693,23 +766,32 @@ app.get('/api/free/progress', (c) => {
 });
 app.put('/api/free/progress/:id', async (c) => {
   const s = c.get('session');
-  const j = await c.req.json<{ track: number; position: number; finished?: boolean; updatedAt?: number }>();
+  const j = await c.req.json<{ track?: number; position?: number; finished?: boolean; updatedAt?: number }>().catch(() => null);
+  if (!j) return c.json({ error: 'bad-request' }, 400);
+  const track = (Number(j.track) || 0) | 0;
+  const position = Number(j.position) || 0;
   db.prepare(
     `INSERT INTO free_progress (abs_user_id, book_id, track, position, finished, updated_at) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(abs_user_id, book_id) DO UPDATE SET track = excluded.track, position = excluded.position,
        finished = excluded.finished, updated_at = excluded.updated_at WHERE excluded.updated_at >= free_progress.updated_at`,
-  ).run(s.absUserId, c.req.param('id'), j.track | 0, Number(j.position) || 0, j.finished ? 1 : 0, j.updatedAt ?? Date.now());
+  ).run(s.absUserId, c.req.param('id'), track, position, j.finished ? 1 : 0, j.updatedAt ?? Date.now());
   // Free and AI-read books count in TrackHyggeren like any other
-  const f = freeFraction(c.req.param('id'), j.track | 0, Number(j.position) || 0);
+  const f = freeFraction(c.req.param('id'), track, position);
   if (f) queueProgress(s.absUserId, c.req.param('id'), { progress: j.finished ? 1 : f.fraction, isFinished: !!j.finished, currentTime: f.at });
   return c.json({ ok: true });
 });
-app.get('/api/free/listening', (c) => c.json({ items: freeListening(c.get('session').absUserId, Math.min(Number(c.req.query('limit')) || 50, 200)) }));
+app.get('/api/free/listening', (c) => c.json({ items: freeListening(c.get('session').absUserId, clampInt(c.req.query('limit'), 50, 1, 200)) }));
 app.get('/api/free/cover/:id{.+}', async (c) => {
   const id = c.req.param('id');
   const src = freeCoverSource(id);
   if (!src) return c.body(null, 404);
-  const w = Math.min(Number(c.req.query('w')) || 400, 1200);
+  try {
+    const parsed = new URL(src);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || isLocalOrIpHost(parsed.hostname)) return c.body(null, 404);
+  } catch {
+    return c.body(null, 404);
+  }
+  const w = clampInt(c.req.query('w'), 400, 1, 1200);
   const key = `free-${createHash('sha1').update(id).digest('hex').slice(0, 20)}`;
   const out = await cover(key, w, () => fetch(src, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) })).catch(() => null);
   if (out instanceof Response) return c.body(null, out.status === 404 ? 404 : 502);
@@ -726,11 +808,17 @@ app.get('/api/free/audio', async (c) => {
   }
   if (url.protocol === 'tts:') {
     // AI-read chapters live in our bucket under audio/; stream them with Range.
-    const object = `${url.hostname}${decodeURIComponent(url.pathname)}`;
+    let object: string;
+    try {
+      object = `${url.hostname}${decodeURIComponent(url.pathname)}`;
+    } catch {
+      return c.text('bad object', 400);
+    }
     if (!/^audio\/[A-Za-z0-9_-]+\/\d{3}\.mp3$/.test(object)) return c.text('bad object', 400);
     const res = await ttsStream(object, c.req.header('range'));
     const out = new Headers({ 'cache-control': 'private, max-age=31536000, immutable', 'accept-ranges': 'bytes' });
     copyHeaders(res, out, ['content-type', 'content-length', 'content-range']);
+    sanitizeProxyHeaders(out);
     return new Response(res.status >= 400 ? null : res.body, { status: res.status, headers: out });
   }
   if (url.protocol !== 'https:' || !AUDIO_HOSTS.test(url.hostname)) return c.text('host not allowed', 403);
@@ -738,15 +826,16 @@ app.get('/api/free/audio', async (c) => {
   const range = c.req.header('range');
   if (range) headers.Range = range;
   // Follow redirects ourselves, only to allowed hosts.
-  let res = await fetch(url, { headers, redirect: 'manual' });
+  let res = await fetch(url, { headers, redirect: 'manual', signal: c.req.raw.signal });
   for (let hop = 0; hop < 5 && res.status >= 300 && res.status < 400 && res.headers.get('location'); hop++) {
     const next = new URL(res.headers.get('location')!, url);
     if (next.protocol !== 'https:' || !AUDIO_HOSTS.test(next.hostname)) return c.text('redirect not allowed', 403);
     url = next;
-    res = await fetch(url, { headers, redirect: 'manual' });
+    res = await fetch(url, { headers, redirect: 'manual', signal: c.req.raw.signal });
   }
   const out = new Headers({ 'cache-control': 'private, max-age=86400' });
   copyHeaders(res, out, ['content-type', 'content-length', 'content-range', 'accept-ranges']);
+  sanitizeProxyHeaders(out);
   return new Response(res.body, { status: res.status, headers: out });
 });
 app.get('/api/free/:id{.+}', (c) => {
@@ -802,13 +891,27 @@ app.get('/api/books/:id/adaptations', (c) => c.json({ items: adaptationsOf(c.req
 app.get('/api/people/link', (c) => c.json({ person: personLink(c.req.query('name') ?? '') }));
 
 /** Mood names for chips and links (TrackHyggeren's tag keys). */
-app.get('/api/moods', (c) => c.json({ moods: MOODS }));
+app.get('/api/moods', (c) => {
+  c.header('cache-control', 'private, max-age=86400');
+  return c.json({ moods: MOODS });
+});
 
 app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
 
 // ---------------- PWA ----------------
 
 const indexPath = join(config.staticDir, 'index.html');
+const manifestPath = join(config.staticDir, 'manifest.webmanifest');
+
+let cachedIndexHtml: { mtime: number; html: string } | null = null;
+function loadIndexHtml(): string | null {
+  if (!existsSync(indexPath)) return null;
+  const mtime = statSync(indexPath).mtimeMs;
+  if (!cachedIndexHtml || cachedIndexHtml.mtime !== mtime) {
+    cachedIndexHtml = { mtime, html: readFileSync(indexPath, 'utf8') };
+  }
+  return cachedIndexHtml.html;
+}
 
 /**
  * The install name, description and shortcuts in the reader's language. A manifest cannot
@@ -821,24 +924,33 @@ const MANIFEST_EN: Record<string, string> = {
   Søg: 'Search',
   Hentet: 'Downloads',
 };
-app.get('/manifest.webmanifest', (c) => {
-  const file = join(config.staticDir, 'manifest.webmanifest');
-  if (!existsSync(file)) return c.body(null, 404);
-  const m = JSON.parse(readFileSync(file, 'utf8')) as { description?: string; lang?: string; shortcuts?: { name: string; short_name?: string }[] };
-  const danish = /(^|,)\s*da\b/i.test(c.req.header('accept-language') ?? '');
-  if (!danish) {
-    const en = (x?: string) => (x ? (MANIFEST_EN[x] ?? x) : x);
-    m.lang = 'en';
-    m.description = en(m.description);
-    for (const sc of m.shortcuts ?? []) {
-      sc.name = en(sc.name)!;
-      if (sc.short_name) sc.short_name = en(sc.short_name);
+let cachedManifests: { mtime: number; da: string; en: string } | null = null;
+function loadManifest(danish: boolean): string | null {
+  if (!existsSync(manifestPath)) return null;
+  const mtime = statSync(manifestPath).mtimeMs;
+  if (!cachedManifests || cachedManifests.mtime !== mtime) {
+    const raw = readFileSync(manifestPath, 'utf8');
+    const m = JSON.parse(raw) as { description?: string; lang?: string; shortcuts?: { name: string; short_name?: string }[] };
+    const enMap = (x?: string) => (x ? (MANIFEST_EN[x] ?? x) : x);
+    const enObj = structuredClone(m);
+    enObj.lang = 'en';
+    enObj.description = enMap(enObj.description);
+    for (const sc of enObj.shortcuts ?? []) {
+      sc.name = enMap(sc.name)!;
+      if (sc.short_name) sc.short_name = enMap(sc.short_name);
     }
+    cachedManifests = { mtime, da: JSON.stringify(m), en: JSON.stringify(enObj) };
   }
+  return danish ? cachedManifests.da : cachedManifests.en;
+}
+app.get('/manifest.webmanifest', (c) => {
+  const danish = /(^|,)\s*da\b/i.test(c.req.header('accept-language') ?? '');
+  const body = loadManifest(danish);
+  if (!body) return c.body(null, 404);
   c.header('Cache-Control', 'no-cache');
   c.header('Vary', 'Accept-Language');
   c.header('Content-Type', 'application/manifest+json');
-  return c.body(JSON.stringify(m));
+  return c.body(body);
 });
 const noCache = (path: string) => /(^|\/)(sw\.js|index\.html|manifest\.webmanifest)(\.br|\.gz)?$/.test(path);
 app.use(
@@ -854,9 +966,10 @@ app.use(
   }),
 );
 app.get('*', (c) => {
-  if (!existsSync(indexPath)) return c.text('App not built yet. Run npm run build.', 503);
+  const html = loadIndexHtml();
+  if (!html) return c.text('App not built yet. Run npm run build.', 503);
   c.header('Cache-Control', 'no-cache');
-  return c.html(readFileSync(indexPath, 'utf8'));
+  return c.html(html);
 });
 
 app.onError((e, c) => {

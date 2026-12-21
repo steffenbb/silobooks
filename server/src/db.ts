@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { config } from './config.ts';
 
 export const db = new DatabaseSync(join(config.dataDir, 'bookhyggeren.db'));
-db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -32000; PRAGMA temp_store = MEMORY;');
 
 const migrations: string[] = [
   // 1: sessions, catalogue, enrichment, danish, free shelf
@@ -420,6 +420,16 @@ const migrations: string[] = [
   `
   UPDATE th_sync SET sent_at = NULL WHERE progress > 0 OR finished = 1;
   UPDATE th_plan SET sent_at = NULL WHERE planned = 1;
+  `,
+  // 23: partial indexes for Discover sorts (author, year, duration), unsent sync queues, and TTS status
+  `
+  CREATE INDEX IF NOT EXISTS books_live_author ON books(author COLLATE NOCASE, title COLLATE NOCASE) WHERE removed_at IS NULL;
+  CREATE INDEX IF NOT EXISTS books_live_year ON books(published_year DESC) WHERE removed_at IS NULL;
+  CREATE INDEX IF NOT EXISTS books_live_duration ON books(duration DESC) WHERE removed_at IS NULL;
+  CREATE INDEX IF NOT EXISTS th_sync_unsent ON th_sync(updated_at) WHERE sent_at IS NULL;
+  CREATE INDEX IF NOT EXISTS th_plan_unsent ON th_plan(updated_at) WHERE sent_at IS NULL;
+  CREATE INDEX IF NOT EXISTS th_ratings_unsent ON th_ratings(abs_user_id) WHERE sent_at IS NULL;
+  CREATE INDEX IF NOT EXISTS tts_chunks_status ON tts_chunks(status, work_id, chapter, seq);
   `,
 ];
 

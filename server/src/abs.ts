@@ -162,7 +162,8 @@ export async function absLogin(username: string, password: string): Promise<Logi
   });
   if (!res.ok) {
     const text = (await res.text()).slice(0, 300);
-    return { error: res.status === 429 ? 'rate_limited' : res.status === 401 ? 'invalid' : text || 'failed', status: res.status };
+    if (res.status !== 401 && res.status !== 429) log.warn(`ABS login ${res.status}: ${text}`);
+    return { error: res.status === 429 ? 'rate_limited' : res.status === 401 ? 'invalid' : 'failed', status: res.status };
   }
   return (await res.json()) as LoginResult;
 }

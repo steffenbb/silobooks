@@ -6,8 +6,8 @@
  * A home screen shows a hundred covers, so each is fetched once, scaled to the
  * width asked for (in a few steps) as WebP, and served from disk after that.
  */
-import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { config } from './config.ts';
@@ -47,7 +47,7 @@ export async function cover(id: string, w: number, load: () => Promise<Response>
     }
     const original = Buffer.from(await res.arrayBuffer());
     const out = await sharp(original, { failOn: 'none' }).resize({ width: step, withoutEnlargement: true }).webp({ quality: 74, effort: 4 }).toBuffer();
-    mkdirSync(join(dir, id.slice(-2)), { recursive: true });
+    await mkdir(join(dir, id.slice(-2)), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
     await writeFile(tmp, out);
     await rename(tmp, file);
@@ -58,40 +58,48 @@ export async function cover(id: string, w: number, load: () => Promise<Response>
   return out ?? upstream;
 }
 
+const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
+
 /** Keep the folder under its size: old files go first, and anything past a month. */
-export function sweepCovers() {
+export async function sweepCovers() {
   const files: { path: string; at: number; size: number }[] = [];
-  for (const sub of readdirSync(dir)) {
+  const subs = await readdir(dir).catch(() => [] as string[]);
+  for (const sub of subs) {
     const d = join(dir, sub);
-    let names: string[];
-    try {
-      names = readdirSync(d);
-    } catch {
-      continue;
-    }
-    for (const n of names) {
-      const p = join(d, n);
-      try {
-        const st = statSync(p);
-        files.push({ path: p, at: st.mtimeMs, size: st.size });
-      } catch {
-        /* gone meanwhile */
-      }
+    const names = await readdir(d).catch(() => null);
+    if (!names) continue;
+    for (let i = 0; i < names.length; i += 64) {
+      const batch = names.slice(i, i + 64);
+      const stats = await Promise.all(
+        batch.map(async (n) => {
+          const p = join(d, n);
+          const st = await stat(p).catch(() => null);
+          return st ? { path: p, at: st.mtimeMs, size: st.size } : null;
+        }),
+      );
+      for (const item of stats) if (item) files.push(item);
+      await yieldLoop();
     }
   }
   files.sort((a, b) => a.at - b.at);
   let total = files.reduce((s, f) => s + f.size, 0);
   let removed = 0;
+  const now = Date.now();
+  const toDelete: string[] = [];
   for (const f of files) {
-    if (total <= MAX_BYTES && Date.now() - f.at < MAX_AGE) break;
-    rmSync(f.path, { force: true });
+    if (total <= MAX_BYTES && now - f.at < MAX_AGE) break;
+    toDelete.push(f.path);
     total -= f.size;
     removed++;
+  }
+  for (let i = 0; i < toDelete.length; i += 64) {
+    await Promise.all(toDelete.slice(i, i + 64).map((p) => rm(p, { force: true }).catch(() => {})));
+    await yieldLoop();
   }
   if (removed) log.info(`covers: removed ${removed} old files, ${Math.round(total / 1024 ** 2)} MB kept`);
 }
 
 export function startCoverSweep() {
-  setTimeout(() => sweepCovers(), 60_000).unref();
-  setInterval(() => sweepCovers(), 6 * 3600_000).unref();
+  setTimeout(() => void sweepCovers(), 60_000).unref();
+  setInterval(() => void sweepCovers(), 6 * 3600_000).unref();
 }

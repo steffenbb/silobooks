@@ -298,24 +298,27 @@ interface MetaRow {
 /** Our own address for a free book's cover (resized and kept on disk), or null when there is none. */
 export const freeCoverPath = (id: string) => `/api/free/cover/${encodeURIComponent(id)}`;
 
-const toFree = (r: FreeRow & Partial<MetaRow>, full = false) => ({
-  id: r.id,
-  source: r.source,
-  title: r.title,
-  author: r.author,
-  reader: r.reader,
-  description: full ? r.description : (r.description?.slice(0, 280) ?? null),
-  coverUrl: r.cover_url || r.meta_cover ? freeCoverPath(r.id) : null,
-  pageUrl: r.page_url,
-  license: r.license,
-  duration: r.duration,
-  year: r.published ?? r.year ?? null,
-  subjects: r.subjects ? (JSON.parse(r.subjects) as string[]) : [],
-  authorBio: full ? (r.author_bio ?? null) : undefined,
-  authorUrl: full ? (r.author_url ?? null) : undefined,
-  tracks: full ? (JSON.parse(r.tracks) as FreeTrack[]) : undefined,
-  trackCount: (JSON.parse(r.tracks) as FreeTrack[]).length,
-});
+const toFree = (r: FreeRow & Partial<MetaRow>, full = false) => {
+  const parsedTracks = JSON.parse(r.tracks) as FreeTrack[];
+  return {
+    id: r.id,
+    source: r.source,
+    title: r.title,
+    author: r.author,
+    reader: r.reader,
+    description: full ? r.description : (r.description?.slice(0, 280) ?? null),
+    coverUrl: r.cover_url || r.meta_cover ? freeCoverPath(r.id) : null,
+    pageUrl: r.page_url,
+    license: r.license,
+    duration: r.duration,
+    year: r.published ?? r.year ?? null,
+    subjects: r.subjects ? (JSON.parse(r.subjects) as string[]) : [],
+    authorBio: full ? (r.author_bio ?? null) : undefined,
+    authorUrl: full ? (r.author_url ?? null) : undefined,
+    tracks: full ? parsedTracks : undefined,
+    trackCount: parsedTracks.length,
+  };
+};
 
 const WITH_META = `SELECT f.*, m.year, m.cover_url meta_cover, m.subjects, m.author_bio, m.author_url, w.published
   FROM free_books f LEFT JOIN free_meta m ON m.book_id = f.id
@@ -339,34 +342,43 @@ export function freeCoverSource(id: string): string | null {
   return r?.cover_url || r?.meta || null;
 }
 
-/** Where a reader is in a free book, as a fraction of the whole (positions are kept per track). */
-export function freeFraction(id: string, track: number, position: number): { fraction: number; at: number; duration: number } | null {
-  const r = db.prepare('SELECT tracks, duration FROM free_books WHERE id = ?').get(id) as { tracks: string; duration: number | null } | undefined;
-  if (!r) return null;
-  const tracks = JSON.parse(r.tracks) as FreeTrack[];
-  const total = r.duration || tracks.reduce((n, t) => n + (t.duration ?? 0), 0);
+function fractionFromTracks(tracks: FreeTrack[], duration: number | null, track: number, position: number) {
+  const total = duration || tracks.reduce((n, t) => n + (t.duration ?? 0), 0);
   if (!total) return null;
   const before = tracks.slice(0, Math.max(0, track)).reduce((n, t) => n + (t.duration ?? 0), 0);
   const at = before + Math.max(0, position);
   return { fraction: Math.max(0, Math.min(1, at / total)), at, duration: total };
 }
 
+/** Where a reader is in a free book, as a fraction of the whole (positions are kept per track). */
+export function freeFraction(id: string, track: number, position: number): { fraction: number; at: number; duration: number } | null {
+  const r = db.prepare('SELECT tracks, duration FROM free_books WHERE id = ?').get(id) as { tracks: string; duration: number | null } | undefined;
+  if (!r) return null;
+  return fractionFromTracks(JSON.parse(r.tracks) as FreeTrack[], r.duration, track, position);
+}
+
 /** Free books the reader is in the middle of (and has not taken off "Continue" since). */
 export function freeListening(userId: string, limit = 50) {
+  const lim = Math.max(1, Math.min(Math.trunc(limit) || 50, 200));
   const rows = db
     .prepare(
-      `SELECT p.book_id, p.track, p.position, p.updated_at FROM free_progress p JOIN free_books f ON f.id = p.book_id
+      `SELECT f.*, m.year, m.cover_url meta_cover, m.subjects, m.author_bio, m.author_url, w.published,
+              p.track, p.position, p.updated_at AS p_updated_at
+       FROM free_progress p
+       JOIN free_books f ON f.id = p.book_id
+       LEFT JOIN free_meta m ON m.book_id = f.id
+       LEFT JOIN tts_works w ON f.source = 'ai' AND w.id = substr(f.id, 4)
        WHERE p.abs_user_id = ? AND p.finished = 0 AND (p.track > 0 OR p.position > 5) AND f.removed_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM continue_hidden h WHERE h.abs_user_id = p.abs_user_id AND h.book_id = p.book_id AND h.hidden_at >= p.updated_at)
        ORDER BY p.updated_at DESC LIMIT ?`,
     )
-    .all(userId, limit) as { book_id: string; track: number; position: number; updated_at: number }[];
+    .all(userId, lim) as unknown as (FreeRow & MetaRow & { track: number; position: number; p_updated_at: number })[];
   return rows.flatMap((r) => {
-    const book = getFree(r.book_id);
-    const f = freeFraction(r.book_id, r.track, r.position);
-    if (!book || !f) return [];
-    const { tracks: _t, authorBio: _b, authorUrl: _u, ...card } = book;
-    return [{ book: { ...card, description: null }, progress: f.fraction, currentTime: f.at, duration: f.duration, updatedAt: r.updated_at }];
+    const tracks = JSON.parse(r.tracks) as FreeTrack[];
+    const f = fractionFromTracks(tracks, r.duration, r.track, r.position);
+    if (!f) return [];
+    const { tracks: _t, authorBio: _b, authorUrl: _u, ...card } = toFree(r, false);
+    return [{ book: { ...card, description: null }, progress: f.fraction, currentTime: f.at, duration: f.duration, updatedAt: r.p_updated_at }];
   });
 }
 
