@@ -1,9 +1,9 @@
 /**
  * Silo API v2 access for e-books.
  *
- * Silo keys are not stored here: TrackHyggeren (our Yamtrack fork) holds each
- * reader's own Silo API key, and gives BookHyggeren one reader's key at a time
- * (POST /bridge/books/silo-key, TRACKHYGGEREN_BOOK_SECRET), matched by the
+ * Silo keys are not stored here: SiloTrack (our Yamtrack fork) holds each
+ * reader's own Silo API key, and gives SiloBooks one reader's key at a time
+ * (POST /bridge/books/silo-key, SILOTRACK_BOOK_SECRET), matched by the
  * reader's Silo login name. Keys are kept in memory for a few minutes only.
  */
 import { config } from './config.ts';
@@ -19,9 +19,9 @@ export interface SiloKey {
 
 const keys = new Map<string, { at: number; key: SiloKey | null }>();
 
-/** A reader's own Silo key, or null when they have none in TrackHyggeren. */
+/** A reader's own Silo key, or null when they have none in SiloTrack. */
 export async function siloKeyFor(username: string): Promise<SiloKey | null> {
-  if (!config.trackhyggerenUrl || !config.trackhyggerenSecret || !username) return null;
+  if (!config.silotrackUrl || !config.silotrackSecret || !username) return null;
   const hit = keys.get(username.toLowerCase());
   if (hit && Date.now() - hit.at < KEY_TTL) return hit.key;
   const res = await thFetch('/bridge/books/silo-key', {
@@ -29,7 +29,7 @@ export async function siloKeyFor(username: string): Promise<SiloKey | null> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ silo_username: username }),
   });
-  if (!res.ok) throw new Error(`TrackHyggeren silo-key: HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`SiloTrack silo-key: HTTP ${res.status}`);
   const j = (await res.json()) as { connected: boolean; silo_url?: string; api_key?: string; profile_id?: string };
   const key = j.connected && j.api_key && j.profile_id && j.silo_url ? { url: j.silo_url.replace(/\/+$/, ''), apiKey: j.api_key, profileId: j.profile_id } : null;
   keys.set(username.toLowerCase(), { at: Date.now(), key });
@@ -37,8 +37,8 @@ export async function siloKeyFor(username: string): Promise<SiloKey | null> {
 }
 
 /**
- * A key Silo no longer accepts (TrackHyggeren renewed it): forget it, ask
- * TrackHyggeren for the reader's current one, and update `k` in place so
+ * A key Silo no longer accepts (SiloTrack renewed it): forget it, ask
+ * SiloTrack for the reader's current one, and update `k` in place so
  * whoever holds it goes on with the new key. True when the key changed.
  */
 async function renewKey(k: SiloKey): Promise<boolean> {

@@ -9,7 +9,7 @@
   let { onconnected }: { onconnected: () => void } = $props();
   let password = $state('');
   let username = $state(auth.user?.username ?? '');
-  // The name the reader signs in with (BookHyggeren may only know a display name)
+  // The name the reader signs in with (SiloBooks may only know a display name)
   api.get<{ loginName: string }>('/api/silo/session').then((r) => r.loginName && (username = r.loginName)).catch(() => {});
   let busy = $state(false);
   let error = $state('');

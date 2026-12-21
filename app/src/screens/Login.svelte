@@ -43,7 +43,7 @@
     <div class="rise flex flex-col items-center text-center">
       <Candle size={58} />
       <h1 class="mt-5 font-display text-[2.6rem] leading-none font-semibold tracking-tight">
-        Book<span class="ember-text">Hyggeren</span>
+        Silo<span class="ember-text">Books</span>
       </h1>
       <p class="mt-3 text-cream-400">{t('app.tagline')}</p>
     </div>

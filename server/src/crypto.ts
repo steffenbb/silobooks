@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { config } from './config.ts';
 
-const key = createHash('sha256').update(`bookhyggeren:${config.secret}`).digest();
+const key = createHash('sha256').update(`silobooks:${config.secret}`).digest();
 
 /** AES-256-GCM encrypt a token for storage at rest. */
 export function seal(plain: string): string {

@@ -24,7 +24,7 @@ export const config = {
   /** Folder with the built PWA (app/dist). */
   staticDir: resolve(env('STATIC_DIR', '../app/dist')),
   /** 32+ random bytes (hex or any string) used to encrypt stored Silo tokens. */
-  secret: env('BOOKHYGGEREN_SECRET', process.env.NODE_ENV === 'production' ? undefined : 'dev-only-secret-change-me'),
+  secret: env('SILOBOOKS_SECRET', process.env.NODE_ENV === 'production' ? undefined : 'dev-only-secret-change-me'),
   /** Mark cookies Secure (true behind HTTPS). */
   secureCookies: flag('SECURE_COOKIES', process.env.NODE_ENV === 'production'),
   jobs: {
@@ -32,14 +32,14 @@ export const config = {
     enrich: flag('JOB_ENRICH', true),
     danish: flag('JOB_DANISH', true),
     freeShelf: flag('JOB_FREE_SHELF', true),
-    trackhyggeren: flag('JOB_TRACKHYGGEREN', true),
+    silotrack: flag('JOB_SILOTRACK', true),
     popularity: flag('JOB_POPULARITY', true),
     tts: flag('JOB_TTS', true),
     ebooks: flag('JOB_EBOOKS', true),
   },
   /** Silo's own address (API v2), where readers' login sessions open e-book files. */
   siloUrl: env('SILO_URL', '').replace(/\/+$/, ''),
-  /** Whose Silo key (via TrackHyggeren) lists the e-book library for everyone. Defaults to the latest signed-in reader. */
+  /** Whose Silo key (via SiloTrack) lists the e-book library for everyone. Defaults to the latest signed-in reader. */
   ebookSyncUser: env('EBOOK_SYNC_USER', ''),
   /** Danish time hour (0-23) for the nightly catalogue sync. */
   catalogSyncHour: Number(env('CATALOG_SYNC_HOUR', '4')),
@@ -47,16 +47,16 @@ export const config = {
   enrichIntervalSec: Number(env('ENRICH_INTERVAL_SEC', '1.2')),
   /** Seconds between Royal Danish Library lookups. */
   danishIntervalSec: Number(env('DANISH_INTERVAL_SEC', '1.5')),
-  /** TrackHyggeren (Yamtrack fork) bridge for book progress. Optional. */
-  trackhyggerenUrl: env('TRACKHYGGEREN_URL', '').replace(/\/+$/, ''),
-  /** TrackHyggeren's public address, tried when the internal one does not answer. */
-  trackhyggerenPublicUrl: env('TRACKHYGGEREN_PUBLIC_URL', '').replace(/\/+$/, ''),
-  trackhyggerenSecret: env('TRACKHYGGEREN_BOOK_SECRET', ''),
-  /** Public URL of this BookHyggeren instance (used in links, User-Agent and VAPID contact). */
+  /** SiloTrack (Yamtrack fork) bridge for book progress. Optional. */
+  silotrackUrl: env('SILOTRACK_URL', '').replace(/\/+$/, ''),
+  /** SiloTrack's public address, tried when the internal one does not answer. */
+  silotrackPublicUrl: env('SILOTRACK_PUBLIC_URL', '').replace(/\/+$/, ''),
+  silotrackSecret: env('SILOTRACK_BOOK_SECRET', ''),
+  /** Public URL of this SiloBooks instance (used in links, User-Agent and VAPID contact). */
   bookPublicUrl: env('BOOK_PUBLIC_URL', '').replace(/\/+$/, ''),
   /** Contact URL or mailto: for Web Push (VAPID). Defaults to BOOK_PUBLIC_URL or an example URL. */
   vapidSubject: env('VAPID_SUBJECT', env('BOOK_PUBLIC_URL', 'https://books.example.com')),
-  userAgent: env('BOOK_USER_AGENT', env('BOOK_PUBLIC_URL', '') ? `BookHyggeren/1.0 (+${env('BOOK_PUBLIC_URL', '').replace(/\/+$/, '')})` : 'BookHyggeren/1.0'),
+  userAgent: env('BOOK_USER_AGENT', env('BOOK_PUBLIC_URL', '') ? `SiloBooks/1.0 (+${env('BOOK_PUBLIC_URL', '').replace(/\/+$/, '')})` : 'SiloBooks/1.0'),
   /** AI-read Danish classics (Vertex AI Gemini TTS, see tts/). Off until a project and bucket are set. */
   tts: {
     project: env('GOOGLE_CLOUD_PROJECT', ''),

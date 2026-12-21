@@ -1,9 +1,9 @@
-# BookHyggeren
+# SiloBooks
 
 An audiobook and e-book app for Silo, installable on iPhone and Android as a PWA.
 You sign in with your Silo account. Books stream from Silo's Audiobookshelf-compatible
 endpoint, can be downloaded for offline listening, and listening progress is saved back to Silo
-(and, optionally, to TrackHyggeren).
+(and, optionally, to SiloTrack).
 
 ## Features
 
@@ -31,7 +31,7 @@ server/   Node 24 + Hono, TypeScript run directly by Node (type stripping), SQLi
   src/enrich.ts        Audible edition matching + Audnexus chapters
   src/danish.ts        Royal Danish Library SRU lookup (MARCXML)
   src/freeshelf.ts     LibriVox + lydbog.com crawler
-  src/trackhyggeren.ts progress outbox for TrackHyggeren
+  src/silotrack.ts     progress outbox for SiloTrack
 ```
 
 The server relays every Silo call. This is needed because Silo's API sends no CORS headers, and because Silo redirects audio to a signed download host. The relay blocks admin endpoints.
@@ -42,17 +42,17 @@ Copy [`.env.example`](.env.example) to `.env` and replace all placeholder values
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BOOKHYGGEREN_SECRET` | none; **required in production** | Encrypts stored Silo tokens. Use 32+ random bytes, e.g. `openssl rand -hex 32`. |
+| `SILOBOOKS_SECRET` | none; **required in production** | Encrypts stored Silo tokens. Use 32+ random bytes, e.g. `openssl rand -hex 32`. |
 | `ABS_URL` | none; **required in production** | Silo's Audiobookshelf endpoint (e.g. `https://abs.example.com`) |
 | `SILO_URL` | unset | Silo's own address (API v2) for e-books (e.g. `https://silo.example.com`) |
 | `BOOK_PUBLIC_URL` | unset | Public URL of this app (used for links, User-Agent and default VAPID contact) |
 | `VAPID_SUBJECT` | `BOOK_PUBLIC_URL` or example URL | Contact URL or `mailto:` address for Web Push (VAPID) |
-| `BOOK_USER_AGENT` | `BookHyggeren/1.0` (+ `BOOK_PUBLIC_URL` if set) | Outbound `User-Agent` header for metadata lookups |
+| `BOOK_USER_AGENT` | `SiloBooks/1.0` (+ `BOOK_PUBLIC_URL` if set) | Outbound `User-Agent` header for metadata lookups |
 | `PORT` | `8080` | HTTP port |
 | `DATA_DIR` | `./data` (`/data` in Docker) | SQLite database; mount a volume here |
 | `SECURE_COOKIES` | `true` when `NODE_ENV=production` | Secure flag on the session cookie |
-| `TRACKHYGGEREN_URL`, `TRACKHYGGEREN_PUBLIC_URL`, `TRACKHYGGEREN_BOOK_SECRET` | unset | Optional progress/ratings/friends sync with [TrackHyggeren](https://github.com/steffenbb/trackhyggeren) and e-book keys |
-| `VITE_TRACKHYGGEREN_URL` | unset | Build-time frontend link to TrackHyggeren (for *Find friends* / adaptation links) |
+| `SILOTRACK_URL`, `SILOTRACK_PUBLIC_URL`, `SILOTRACK_BOOK_SECRET` | unset | Optional progress/ratings/friends sync with [SiloTrack](https://github.com/steffenbb/silotrack) and e-book keys |
+| `VITE_SILOTRACK_URL` | unset | Build-time frontend link to SiloTrack (for *Find friends* / adaptation links) |
 | `EBOOK_SYNC_USER` | latest signed-in reader | Silo login name whose key lists Silo's e-book library for everyone |
 | `WORKER_ID`, `WORKER_API`, `WORKER_GATEWAY` | unset | Optional Cloudflare Workers AI credentials for mood tagging |
 | `GOOGLE_CLOUD_PROJECT`, `TTS_GCS_BUCKET` | unset | Turn on AI-read Danish classics (Vertex AI) |
@@ -80,7 +80,7 @@ npm run build        # builds app/dist, which the server serves
 
 ## Deploy
 
-`docker build -t bookhyggeren .` creates a single image, about 250 MB. Run it with `BOOKHYGGEREN_SECRET` set and a volume on `/data`. The health check is `GET /healthz`.
+`docker build -t silobooks .` creates a single image, about 250 MB. Run it with `SILOBOOKS_SECRET` set and a volume on `/data`. The health check is `GET /healthz`.
 
 ## Known platform limits (iOS)
 
@@ -100,9 +100,9 @@ npm run build        # builds app/dist, which the server serves
 
 Silo's e-book library (API v2) sits in the same catalogue as the audiobooks (`server/src/ebooks.ts`). One reader's key (`EBOOK_SYNC_USER`) lists it for everyone: new e-books every minute, and a full pass once a day that lists them all, page by page, straight into the catalogue (it resumes where it stopped after a restart), refreshes covers and removes e-books Silo no longer has (each is checked before it goes; an e-book a reader finds gone is removed at once). Series and publisher are fetched only where they help, four at a time: for e-books by authors with audiobooks here, Danish e-books, and any e-book a reader opens. To handle very large e-book libraries smoothly, lists read from partial indexes and a `book_tags` table (author, narrator, series, genre, language) rather than scanning the catalogue.
 
-Reading an e-book needs a Silo key with the e-book scope. TrackHyggeren gives new keys every reading scope Silo offers and renews older keys (at the reader's next sign-in, or at once when it keeps their Silo password); until then the e-book page says the key lacks the permission. Silo's realtime feed has no catalogue channel, so polling does the work. An e-book is a version of an audiobook when they are the same work (series and number, or the same title by a shared author, however each side spells the name, also with a marketing subtitle); otherwise it is a title of its own. E-books are regrouped on every full pass, so one joins its audiobook when that arrives later, and shares its popularity. Lists show the audiobook as a work's face unless you chose the e-book.
+Reading an e-book needs a Silo key with the e-book scope. SiloTrack gives new keys every reading scope Silo offers and renews older keys (at the reader's next sign-in, or at once when it keeps their Silo password); until then the e-book page says the key lacks the permission. Silo's realtime feed has no catalogue channel, so polling does the work. An e-book is a version of an audiobook when they are the same work (series and number, or the same title by a shared author, however each side spells the name, also with a marketing subtitle); otherwise it is a title of its own. E-books are regrouped on every full pass, so one joins its audiobook when that arrives later, and shares its popularity. Lists show the audiobook as a work's face unless you chose the e-book.
 
-Readers never share keys: TrackHyggeren gives BookHyggeren each reader's own Silo key (`POST /bridge/books/silo-key`), so the in-app reader (EPUB, paginated, themes, contents) opens only what Silo lets that reader open. The reading place is saved to Silo, so Silo's own apps agree, and sent to TrackHyggeren as pages like listening progress, on the same book as its audiobook. Opening one format after reading or listening further in the other continues from there, by fraction of the book.
+Readers never share keys: SiloTrack gives SiloBooks each reader's own Silo key (`POST /bridge/books/silo-key`), so the in-app reader (EPUB, paginated, themes, contents) opens only what Silo lets that reader open. The reading place is saved to Silo, so Silo's own apps agree, and sent to SiloTrack as pages like listening progress, on the same book as its audiobook. Opening one format after reading or listening further in the other continues from there, by fraction of the book.
 
 ## AI-read Danish classics
 

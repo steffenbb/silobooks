@@ -1,4 +1,4 @@
-/* BookHyggeren service worker: app shell offline, cover cache, and offline audio
+/* SiloBooks service worker: app shell offline, cover cache, and offline audio
  * assembled from 4 MB chunks with proper Range (206) responses so seeking works. */
 const SHELL = 'bh-shell-v1';
 const ASSETS = 'bh-assets-v1';
@@ -52,7 +52,7 @@ self.addEventListener('activate', (e) => {
 
 function idbGet(store, key) {
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open('bookhyggeren');
+    const open = indexedDB.open('silobooks');
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result;
@@ -265,7 +265,7 @@ self.addEventListener('message', (e) => {
 
 function idbPut(store, value) {
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open('bookhyggeren');
+    const open = indexedDB.open('silobooks');
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       try {
@@ -431,10 +431,10 @@ self.addEventListener('push', (e) => {
   try {
     m = e.data ? e.data.json() : {};
   } catch {
-    m = { title: 'BookHyggeren', body: e.data ? e.data.text() : '' };
+    m = { title: 'SiloBooks', body: e.data ? e.data.text() : '' };
   }
   e.waitUntil(
-    self.registration.showNotification(m.title || 'BookHyggeren', {
+    self.registration.showNotification(m.title || 'SiloBooks', {
       body: m.body || '',
       tag: m.tag || 'push',
       icon: '/icons/icon-192.png',

@@ -76,7 +76,7 @@
   type Follow = { kind: 'author' | 'series' | 'narrator'; name: string; created_at: number };
   let follows = $state<Follow[]>(peek('follows') ?? []);
 
-  // From TrackHyggeren: books finished there (also before this app), and actors and directors followed there.
+  // From SiloTrack: books finished there (also before this app), and actors and directors followed there.
   type Elsewhere = { book: Card; finished_at: number };
   let readBefore = $state<Elsewhere[]>(peek<Elsewhere[]>('th.finished') ?? []);
   type Person = { tmdb_id: number; name: string; image: string | null; department: string; url: string };

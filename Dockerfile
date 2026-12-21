@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# BookHyggeren: Svelte PWA + Node relay/API in one small image.
+# SiloBooks: Svelte PWA + Node relay/API in one small image.
 
 FROM node:24-alpine AS build
 WORKDIR /src

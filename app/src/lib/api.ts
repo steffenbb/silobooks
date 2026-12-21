@@ -50,7 +50,7 @@ export const api = {
   del: <T>(p: string) => request<T>('DELETE', p),
 };
 
-/** Silo (Audiobookshelf API) through the BookHyggeren relay. */
+/** Silo (Audiobookshelf API) through the SiloBooks relay. */
 export const abs = {
   get: <T>(p: string, init?: RequestInit) => api.get<T>(`/api/abs${p}`, init),
   post: <T>(p: string, b?: unknown) => api.post<T>(`/api/abs${p}`, b),

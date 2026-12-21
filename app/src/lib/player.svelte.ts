@@ -103,7 +103,7 @@ const deviceId = (() => {
 })();
 const deviceInfo = () => ({
   deviceId,
-  clientName: 'BookHyggeren',
+  clientName: 'SiloBooks',
   clientVersion: '1.0.0',
   manufacturer: navigator.vendor || 'web',
   model: /iPhone|iPad/.test(navigator.userAgent) ? 'iOS PWA' : /Android/.test(navigator.userAgent) ? 'Android PWA' : 'Web',

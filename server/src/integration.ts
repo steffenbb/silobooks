@@ -1,11 +1,11 @@
 /**
- * What TrackHyggeren asks BookHyggeren for, server to server, with the shared secret
- * (TRACKHYGGEREN_BOOK_SECRET). Readers are named by their Silo username.
+ * What SiloTrack asks SiloBooks for, server to server, with the shared secret
+ * (SILOTRACK_BOOK_SECRET). Readers are named by their Silo username.
  *
  *   POST /api/integration/home-row   books for its "Lyt eller læs" row (and the digest)
  *   GET  /api/integration/year       a reader's year in books, for Wrapped
  *   GET  /api/integration/days       minutes listened and read per day, for stats
- *   GET  /api/integration/active     does this reader use BookHyggeren?
+ *   GET  /api/integration/active     does this reader use SiloBooks?
  *   GET  /api/integration/follows    authors, series and narrators they follow here
  *   GET  /api/integration/works      every work, for matching films and series to books
  *   GET  /api/integration/health     jobs and sync, for its admin page
@@ -34,7 +34,7 @@ export function readerBySilo(name: string): string | null {
 }
 
 function secretOk(header: string | undefined) {
-  const want = config.trackhyggerenSecret;
+  const want = config.silotrackSecret;
   const got = header?.startsWith('Bearer ') ? header.slice(7) : '';
   if (!want || !got) return false;
   const a = Buffer.from(got);
@@ -134,7 +134,7 @@ export function homeRow(input: HomeRowInput, lang: Lang = 'da', limit = 12) {
     for (const r of rows) if (n < 2 && add(card(r.book_id, null, { reason: say('progress', lang, { pct: `${Math.round(r.progress * 100)} %` }), reason_kind: 'progress', progress: r.progress }))) n++;
   }
 
-  // 2. Books behind the films and series they liked (TrackHyggeren's matches).
+  // 2. Books behind the films and series they liked (SiloTrack's matches).
   let n = 0;
   for (const l of input.liked ?? []) {
     if (n >= 3 || !l.tmdb_id) continue;

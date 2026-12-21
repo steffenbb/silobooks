@@ -5,7 +5,7 @@ const { db } = await import('../src/db.ts');
 const { updateDerived } = await import('../src/works.ts');
 const { indexBook, fillTags, browse } = await import('../src/catalog.ts');
 const social = await import('../src/social.ts');
-const { queueProgress } = await import('../src/trackhyggeren.ts');
+const { queueProgress } = await import('../src/silotrack.ts');
 
 function audio(id: string, title: string, author: string, narrator: string | null, series: string | null, addedAt: number) {
   db.prepare(
@@ -40,7 +40,7 @@ test('following finds new books by name, however the credit is spelled', () => {
   assert.equal(social.isFollowing('u1', 'author', 'Ursula K. Le Guin'), false);
 });
 
-test('the wish list goes to TrackHyggeren as Planned, and starting a book takes it off', () => {
+test('the wish list goes to SiloTrack as Planned, and starting a book takes it off', () => {
   social.setWish('u1', 'x1', true);
   assert.equal(social.inWishlist('u1', 'x1'), true);
   assert.deepEqual(social.wishlist('u1').map((b) => b.id), ['x1']);

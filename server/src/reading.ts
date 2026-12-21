@@ -3,7 +3,7 @@
  * between an e-book and its audiobook versions.
  *
  * Progress is saved to Silo (so Silo's own reader agrees), mirrored here, and
- * queued for TrackHyggeren like listening progress (it turns the fraction into
+ * queued for SiloTrack like listening progress (it turns the fraction into
  * pages). Switching between formats goes by the fraction of the book: the
  * newest place in any version of the work wins.
  */
@@ -14,7 +14,7 @@ import { db } from './db.ts';
 import { contentIdOf, isEbookId, markEbookRemoved, wantDetailOf } from './ebooks.ts';
 import { siloFetch, siloKeyFor, type SiloKey } from './silo.ts';
 import { hasSiloSession, sessionKey } from './siloSession.ts';
-import { queueProgress } from './trackhyggeren.ts';
+import { queueProgress } from './silotrack.ts';
 import { logger } from './log.ts';
 
 const log = logger('reading');
@@ -32,7 +32,7 @@ export class ReadingError extends Error {
 async function keyFor(s: Session) {
   const k = await siloKeyFor(s.username).catch(() => null);
   if (k) return k;
-  // No TrackHyggeren key: the reader's own Silo login does the same work
+  // No SiloTrack key: the reader's own Silo login does the same work
   const own = await sessionKey(s.absUserId);
   if (!own) throw new ReadingError('no-silo-key', 403);
   return own;
@@ -201,7 +201,7 @@ export async function ebookFile(s: Session, id: string, fileId: string, headers:
   return new Response(res.body, { status: res.status, headers: out });
 }
 
-/** Mark an e-book read (or not): here, to TrackHyggeren, and to Silo where we know a place in it. */
+/** Mark an e-book read (or not): here, to SiloTrack, and to Silo where we know a place in it. */
 export async function markEbookFinished(s: Session, id: string, finished: boolean) {
   if (!isEbookId(id)) throw new ReadingError('not-an-ebook', 400);
   const at = Date.now();
@@ -221,7 +221,7 @@ export async function markEbookFinished(s: Session, id: string, finished: boolea
   return { finished, at };
 }
 
-/** Save the reader's place: to Silo, here, and (as pages) to TrackHyggeren. */
+/** Save the reader's place: to Silo, here, and (as pages) to SiloTrack. */
 export async function saveEbookPlace(s: Session, id: string, p: { fileId: string; location: string; progress: number; at?: number }) {
   if (!isEbookId(id)) throw new ReadingError('not-an-ebook', 400);
   const progress = Math.max(0, Math.min(1, Number(p.progress) || 0));

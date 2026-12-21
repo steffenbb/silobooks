@@ -68,7 +68,7 @@ export async function loadDays(fresh = false): Promise<Record<string, DayStats>>
     cached(fresh ? `stats.ls.${Date.now()}` : 'stats.ls', 300_000, () => abs.get<{ days?: Record<string, number> }>('/api/me/listening-stats')).catch(() => ({ days: {} })),
     cached(fresh ? `stats.act.${Date.now()}` : 'stats.act', 120_000, () => api.get<{ days: Record<string, { read?: number; free?: number }> }>('/api/activity')).catch(() => ({ days: {} })),
   ]);
-  // Silo's listening goes to our server once a day, so TrackHyggeren's stats and Wrapped can count it.
+  // Silo's listening goes to our server once a day, so SiloTrack's stats and Wrapped can count it.
   if (localStorage.getItem('bh.listenSent') !== dayOf() && Object.keys(ls.days ?? {}).length) {
     localStorage.setItem('bh.listenSent', dayOf());
     const recent = Object.fromEntries(Object.entries(ls.days ?? {}).filter(([d]) => d >= `${new Date().getFullYear() - 1}-01-01`));
