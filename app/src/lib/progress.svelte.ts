@@ -4,11 +4,14 @@ import type { Progress } from './types.ts';
 export const progress = $state<{ map: Record<string, Progress>; loaded: boolean }>({ map: {}, loaded: false });
 
 let inflight: Promise<void> | null = null;
+let lastMe: Awaited<ReturnType<typeof loadMe>> | null = null;
 export function loadProgress(force = false) {
   if (inflight && !force) return inflight;
   inflight = (async () => {
     try {
       const me = await loadMe(force);
+      if (me === lastMe && progress.loaded) return;
+      lastMe = me;
       const map: Record<string, Progress> = {};
       for (const p of me.mediaProgress ?? []) map[p.libraryItemId] = p;
       progress.map = map;

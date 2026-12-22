@@ -36,9 +36,3 @@ if ('serviceWorker' in navigator && !import.meta.env.DEV) {
   setTimeout(() => void import('./lib/cleanup.ts').then((m) => m.removeFinishedDownloads(player.now?.id)), 20_000);
 })();
 
-addEventListener('online', () => {
-  if (!auth.user) return;
-  void flushOutbox();
-  void pump();
-});
-

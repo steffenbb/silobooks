@@ -1,5 +1,38 @@
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** Sleep for `ms`, rejecting early if `signal` aborts. */
+export function sleepAbortable(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** Parse an HTTP Retry-After header (delta-seconds or HTTP-date), clamped to [minSec, maxSec]. */
+export function parseRetryAfterMs(header: string | null | undefined, defaultSec = 60, minSec = 5, maxSec = 300): number {
+  let sec = defaultSec;
+  if (header) {
+    const trimmed = header.trim();
+    const num = Number(trimmed);
+    if (trimmed !== '' && Number.isFinite(num)) {
+      sec = num;
+    } else {
+      const at = Date.parse(trimmed);
+      if (Number.isFinite(at)) sec = (at - Date.now()) / 1000;
+    }
+  }
+  return Math.round(Math.max(minSec, Math.min(maxSec, sec)) * 1000);
+}
+
 /** Simple serial rate limiter: at most one task every `intervalMs`. */
 export class Pacer {
   private next = 0;

@@ -184,6 +184,8 @@ export function pruneCache(keep = 250) {
 /** Forget everything cached for the signed-in reader (logout, or someone else signs in). */
 export function clearUserCache() {
   mem.clear();
+  mePromise = null;
+  meAt = 0;
   const drop: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
@@ -214,7 +216,8 @@ type Me = { mediaProgress: import('./types.ts').Progress[]; bookmarks: { library
 let meAt = 0;
 let mePromise: Promise<Me> | null = null;
 export function loadMe(fresh = false): Promise<Me> {
-  if (mePromise && (!fresh || Date.now() - meAt < 400) && Date.now() - meAt < 4000) return mePromise;
+  const age = Date.now() - meAt;
+  if (mePromise && (fresh ? age < 400 : age < 30_000)) return mePromise;
   meAt = Date.now();
   const p = api.get<Me>('/api/me/lite');
   mePromise = p;

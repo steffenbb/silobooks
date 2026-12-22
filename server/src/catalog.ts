@@ -189,21 +189,27 @@ export function storeItems(items: AbsListItem[], seenAt: number) {
 
 /**
  * Books a reader has progress in that the nightly sync has not reached yet:
- * fetched from Silo one by one and stored, so lists show their titles.
+ * fetched from Silo in a single batch request and stored, so lists show their titles.
  */
 export async function fetchMissing(s: Session, ids: string[]): Promise<void> {
   type Named = { name?: string; sequence?: string | null };
-  await Promise.all(
-    ids.slice(0, 20).map(async (id) => {
-      const it = await absJson<AbsListItem & { media: { metadata: { authors?: Named[]; narrators?: string[]; series?: Named[] } } }>(s, `/api/items/${encodeURIComponent(id)}`).catch(() => null);
-      if (!it?.media?.metadata) return;
-      const m = it.media.metadata;
-      m.authorName ??= m.authors?.map((a) => a.name).filter(Boolean).join(', ') || undefined;
-      m.narratorName ??= m.narrators?.join(', ') || undefined;
-      m.seriesName ??= m.series?.map((x) => (x.sequence ? `${x.name} #${x.sequence}` : x.name)).filter(Boolean).join(', ') || undefined;
-      storeItems([it], Date.now());
-    }),
-  );
+  type BatchItem = AbsListItem & { media?: { metadata?: AbsListItem['media']['metadata'] & { authors?: Named[]; narrators?: string[]; series?: Named[] } } };
+  const batch = ids.filter(isAudioId).slice(0, 100);
+  if (!batch.length) return;
+  const r = await absJson<{ libraryItems?: BatchItem[] }>(s, '/api/items/batch/get', {
+    method: 'POST',
+    body: JSON.stringify({ libraryItemIds: batch }),
+  }).catch(() => null);
+  const items: AbsListItem[] = [];
+  for (const it of r?.libraryItems ?? []) {
+    const m = it?.media?.metadata;
+    if (!m) continue;
+    m.authorName ??= m.authors?.map((a) => a.name).filter(Boolean).join(', ') || undefined;
+    m.narratorName ??= m.narrators?.join(', ') || undefined;
+    m.seriesName ??= m.series?.map((x) => (x.sequence ? `${x.name} #${x.sequence}` : x.name)).filter(Boolean).join(', ') || undefined;
+    items.push(it as AbsListItem);
+  }
+  if (items.length) storeItems(items, Date.now());
 }
 
 let running = false;
@@ -219,14 +225,14 @@ export async function syncCatalog(s: Session): Promise<{ books: number; removed:
   const started = Date.now();
   let count = 0;
   try {
-    const { libraries } = await absJson<{ libraries: { id: string; mediaType: string; name: string }[] }>(s, '/api/libraries');
+    const { libraries } = await absJson<{ libraries: { id: string; mediaType: string; name: string }[] }>(s, '/api/libraries', { lane: 'background' });
     for (const lib of libraries.filter((l) => l.mediaType === 'book')) {
       const limit = 500;
       for (let page = 0; ; page++) {
         let data: { results: AbsListItem[]; total: number } | null = null;
         for (let attempt = 0; attempt < 4 && !data; attempt++) {
           try {
-            data = await absJson(s, `/api/libraries/${lib.id}/items?limit=${limit}&page=${page}&sort=addedAt&desc=1`);
+            data = await absJson(s, `/api/libraries/${lib.id}/items?limit=${limit}&page=${page}&sort=addedAt&desc=1`, { lane: 'background' });
           } catch (e) {
             log.warn(`page ${page} attempt ${attempt + 1} failed`, e);
             await sleep(5000 * (attempt + 1));
@@ -305,6 +311,7 @@ export async function verifyBooks(s: Session, all: string[]): Promise<string[]> 
     const r = await absJson<{ libraryItems?: { id: string; isMissing?: boolean }[] }>(s, '/api/items/batch/get', {
       method: 'POST',
       body: JSON.stringify({ libraryItemIds: chunk }),
+      lane: 'background',
     });
     const alive = new Set((r?.libraryItems ?? []).filter((it) => !it.isMissing).map((it) => it.id));
     // An empty answer for a whole batch is more likely a hiccup than a mass deletion.
@@ -317,12 +324,23 @@ export async function verifyBooks(s: Session, all: string[]): Promise<string[]> 
   return removed;
 }
 
-/** Check the books people actually see (popular ones) every few hours. */
+const REMOVAL_CHECK_EVERY = 12 * 3600_000;
+
+/** True when a periodic removal check is due (at least 12h since last removal check AND since last full catalog sync). */
+export function removalCheckDue(now = Date.now()): boolean {
+  if (running) return false;
+  const last = Number(kvGet('catalog.removalCheck') ?? 0);
+  if (now - last < REMOVAL_CHECK_EVERY) return false;
+  const lastSync = (JSON.parse(kvGet('catalog.lastSync') ?? 'null') as { at?: number } | null)?.at ?? 0;
+  if (now - lastSync < REMOVAL_CHECK_EVERY) return false;
+  return true;
+}
+
+/** Check the books people actually see (popular ones) every 12 hours, skipping if syncCatalog ran recently. */
 export function startRemovalCheckJob() {
   if (!config.jobs.catalog) return;
   const tick = async () => {
-    const last = Number(kvGet('catalog.removalCheck') ?? 0);
-    if (running || Date.now() - last < 6 * 3600_000) return;
+    if (!removalCheckDue()) return;
     const s = serviceSession();
     if (!s) return;
     const ids = (db.prepare("SELECT id FROM books WHERE removed_at IS NULL AND popularity > 0 AND format = 'audio'").all() as { id: string }[]).map((r) => r.id);

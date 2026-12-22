@@ -50,7 +50,7 @@ export const player = $state({
 
 const audio = typeof document !== 'undefined' ? document.createElement('audio') : (null as unknown as HTMLAudioElement);
 if (audio) {
-  audio.preload = 'auto';
+  audio.preload = 'none';
   audio.setAttribute('playsinline', '');
   audio.setAttribute('x-webkit-airplay', 'allow');
   audio.style.display = 'none';
@@ -301,7 +301,8 @@ export async function playAbs(id: string, opts: { at?: number; autoplay?: boolea
   player.now = now;
   player.rate = rateFor(now.id);
   loadedAt = Date.now();
-  void load(start ?? 0, opts.autoplay ?? true);
+  const autoplay = opts.autoplay ?? true;
+  void load(start ?? 0, autoplay, !autoplay);
 }
 
 export interface FreeBookData {
@@ -363,7 +364,8 @@ export async function playFree(book: FreeBookData, opts: { track?: number; at?: 
     }
   }
   if (at === undefined) at = tracks[track ?? 0]?.start ?? 0;
-  void load(at, opts.autoplay ?? true);
+  const autoplay = opts.autoplay ?? true;
+  void load(at, autoplay, !autoplay);
 }
 
 function trackAt(time: number): number {
@@ -372,7 +374,7 @@ function trackAt(time: number): number {
   return 0;
 }
 
-async function load(time: number, autoplay: boolean) {
+async function load(time: number, autoplay: boolean, defer = false) {
   if (!player.now) return;
   const i = trackAt(time);
   const tr = player.now.tracks[i];
@@ -384,6 +386,17 @@ async function load(time: number, autoplay: boolean) {
   }
   player.trackIndex = i;
   player.time = time;
+  // Restoring a paused book on cold boot: defer fetching audio bytes until play() is pressed.
+  if (defer && !autoplay) {
+    needsReload = true;
+    player.buffering = false;
+    audio.preload = 'none';
+    audio.removeAttribute('src');
+    updateMediaSession();
+    return;
+  }
+  needsReload = false;
+  audio.preload = 'auto';
   audio.src = tr.url;
   audio.playbackRate = player.rate;
   (audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
@@ -444,8 +457,9 @@ export async function play() {
   await catchUp().catch(() => undefined);
   if (needsReload) {
     needsReload = false;
+    player.buffering = true;
     const at = player.time;
-    await load(at, false);
+    await load(at, false, false);
   }
   if (pausedAt && settings.autoRewind) {
     const away = (Date.now() - pausedAt) / 1000;
@@ -483,6 +497,11 @@ export function seek(time: number) {
   const tr = player.now.tracks[i];
   if (!tr) return;
   player.time = time;
+  if (needsReload) {
+    player.trackIndex = i;
+    updatePosition();
+    return;
+  }
   if (i !== player.trackIndex) {
     const wasPlaying = !audio.paused;
     void load(time, wasPlaying);
@@ -958,7 +977,7 @@ if (audio) {
       lastPos = nowT;
       updatePosition();
     }
-    if (Date.now() - lastSync > 15_000 && !audio.paused) void syncNow();
+    if (Date.now() - lastSync > 60_000 && !audio.paused) void syncNow();
     maybeFetchNext();
     warmNextTrack();
   });

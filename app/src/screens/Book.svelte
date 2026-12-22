@@ -82,7 +82,7 @@
 
   /** Read further in an e-book version than you have listened here? Continue from there. */
   async function carryFromEbook() {
-    const r = await api.get<{ place: WorkPlace | null }>(`/api/books/${encodeURIComponent(id)}/place`).catch(() => null);
+    const r = await api.get<{ place: WorkPlace | null }>(`/api/books/${encodeURIComponent(id)}/place?for=audio`).catch(() => null);
     const p = r?.place;
     const len = item?.media.duration ?? 0;
     if (!p || p.format !== 'ebook' || p.finished || !len || player.now?.id === id) return;

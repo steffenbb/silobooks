@@ -23,7 +23,7 @@
   import { ChevronLeft, BookOpen, Layers, Headphones, Check, TriangleAlert, CircleCheck, Circle, Share2, EyeOff } from '@lucide/svelte';
 
   const id = $derived(router.route.params.id!);
-  let info = $state<EbookInfo | null>(peek(`ebook.${router.route.params.id}`) ?? null);
+  let info = $state<EbookInfo | null>(peek(`ebookinfo.${router.route.params.id}`) ?? null);
   let card = $state<(Card & { description: string | null }) | null>(null);
   let problem = $state<'' | 'no-silo-key' | 'not-allowed' | 'gone' | 'error'>('');
   let versions = $state<Card[]>([]);
@@ -48,10 +48,11 @@
     await loadInfo();
   });
 
-  async function loadInfo() {
+  async function loadInfo(fresh = false) {
     problem = '';
+    if (fresh) invalidate(`ebookinfo.${id}`);
     try {
-      info = await api.get<EbookInfo>(`/api/ebooks/${encodeURIComponent(id)}`);
+      info = await cached(`ebookinfo.${id}`, 30_000, () => api.get<EbookInfo>(`/api/ebooks/${encodeURIComponent(id)}`));
     } catch (e) {
       const code = e instanceof ApiError ? e.message : '';
       problem = code === 'no-silo-key' || code === 'not-allowed' || code === 'gone' ? code : 'error';
@@ -109,6 +110,7 @@
     if (info) info = { ...info, place: { fileId: place?.fileId ?? null, location: place?.location ?? null, progress: next ? 1 : 0, updatedAt: Date.now() } as never };
     try {
       await api.put(`/api/ebooks/${encodeURIComponent(id)}/finished`, { finished: next });
+      invalidate(`ebookinfo.${id}`);
       invalidate('home.');
       invalidate('lib.');
       toast(next ? t('ebook.markedRead') : t('ebook.markedUnread'), 'check');
@@ -160,7 +162,7 @@
 
   <div class="px-5">
     {#if info?.blocked === 'silo-login' || problem === 'no-silo-key'}
-      <div class="mt-4"><SiloConnect onconnected={loadInfo} /></div>
+      <div class="mt-4"><SiloConnect onconnected={() => loadInfo(true)} /></div>
     {:else if problem === 'not-allowed'}
       <div class="mt-4 flex gap-3 rounded-2xl bg-ember-400/10 p-4 text-sm ring-1 ring-ember-400/25">
         <TriangleAlert size={18} class="mt-0.5 shrink-0 text-ember-300" />

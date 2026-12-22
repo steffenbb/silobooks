@@ -8,7 +8,7 @@
  * newest place in any version of the work wins.
  */
 import type { Session } from './abs.ts';
-import { absJson } from './abs.ts';
+import { getMe } from './abs.ts';
 import { getBook, getBooks, versionsOf } from './catalog.ts';
 import { db } from './db.ts';
 import { contentIdOf, isEbookId, markEbookRemoved, wantDetailOf } from './ebooks.ts';
@@ -251,21 +251,44 @@ export interface WorkPlace {
 /**
  * The newest place among the reader's versions of a work, e-books and
  * audiobooks alike, so opening one version can continue from another.
+ *
+ * `forFormat`:
+ * - `'audio'`: opening an audiobook, so skip the redundant ABS `/api/me` lookup.
+ * - `'ebook'`: opening `id`, so skip re-fetching `placeOf(s, id)` live (already fetched by `ebookInfo`).
  */
-export async function workPlace(s: Session, id: string): Promise<WorkPlace | null> {
+export async function workPlace(s: Session, id: string, forFormat?: 'audio' | 'ebook'): Promise<WorkPlace | null> {
   const { versions } = versionsOf(id);
   const ids = versions.length ? versions.map((v) => v.id) : [id];
   const places: WorkPlace[] = [];
   const audio = ids.filter((x) => !isEbookId(x));
   const ebooks = ids.filter(isEbookId);
+
+  // When opening an e-book, its own live place was already fetched by ebookInfo; use its local mirror without re-querying Silo.
+  if (forFormat === 'ebook' && isEbookId(id)) {
+    const selfLocal = localPlace(s.absUserId, id);
+    if (selfLocal && selfLocal.progress > 0) {
+      places.push({ id, format: 'ebook', fraction: selfLocal.progress, updatedAt: selfLocal.updatedAt, finished: selfLocal.progress >= 0.995 });
+    }
+  }
+
+  // Only query Silo v2 live for e-book editions that have local progress, OR at most 2 editions (avoid N+1 across 30 editions).
+  const ebookCandidates =
+    forFormat === 'ebook'
+      ? ebooks.filter((e) => e !== id)
+      : ebooks.includes(id)
+        ? [id, ...ebooks.filter((e) => e !== id)]
+        : ebooks;
+  const withLocal = ebookCandidates.filter((e) => localPlace(s.absUserId, e) !== null);
+  const liveEbooks = withLocal.length > 0 ? withLocal : ebookCandidates.slice(0, 2);
+
   const [me, ebookPlaces] = await Promise.all([
-    audio.length
-      ? absJson<{ mediaProgress?: { libraryItemId: string; progress: number; lastUpdate: number; isFinished: boolean; currentTime: number }[] }>(s, '/api/me').catch(() => null)
-      : Promise.resolve(null),
-    Promise.all(ebooks.map(async (e) => ({ id: e, p: await placeOf(s, e) }))),
+    audio.length && forFormat !== 'audio' ? getMe(s).catch(() => null) : Promise.resolve(null),
+    Promise.all(liveEbooks.map(async (e) => ({ id: e, p: await placeOf(s, e) }))),
   ]);
   for (const m of me?.mediaProgress ?? []) {
-    if (audio.includes(m.libraryItemId) && (m.currentTime > 5 || m.isFinished)) places.push({ id: m.libraryItemId, format: 'audio', fraction: m.isFinished ? 1 : m.progress, updatedAt: m.lastUpdate, finished: m.isFinished });
+    if (audio.includes(m.libraryItemId) && (m.currentTime > 5 || m.isFinished)) {
+      places.push({ id: m.libraryItemId, format: 'audio', fraction: m.isFinished ? 1 : m.progress, updatedAt: m.lastUpdate, finished: m.isFinished });
+    }
   }
   for (const { id: e, p } of ebookPlaces) {
     if (p && p.progress > 0) places.push({ id: e, format: 'ebook', fraction: p.progress, updatedAt: p.updatedAt, finished: p.progress >= 0.995 });

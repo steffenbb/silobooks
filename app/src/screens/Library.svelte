@@ -93,7 +93,7 @@
   });
 
   onMount(() => {
-    loadProgress(true);
+    loadProgress();
     refreshDownloads().then(() => listDownloads()).then((d) => (dls = d.sort((a, b) => b.createdAt - a.createdAt)));
     cached('free', 600_000, () => api.get<{ books: FreeBook[] }>('/api/free').then((r) => r.books))
       .then((b) => (free = b))

@@ -16,7 +16,7 @@ import { db, kvGet, kvSet, tx } from './db.ts';
 import { indexBook } from './catalog.ts';
 import { errText, logger } from './log.ts';
 import { serviceSession } from './abs.ts';
-import { siloFetch, siloJson, siloKeyFor, type SiloKey } from './silo.ts';
+import { siloCooldownUntil, siloFetch, siloJson, siloKeyFor, type SiloKey, type SiloLane } from './silo.ts';
 import { authorKeys, norm, parseSeries, resetRelated, workKey } from './works.ts';
 import { sleep } from './util.ts';
 
@@ -27,9 +27,14 @@ export const isEbookId = (id: string) => id.startsWith(EBOOK_PREFIX);
 export const ebookId = (contentId: string) => `${EBOOK_PREFIX}${contentId}`;
 export const contentIdOf = (id: string) => id.slice(EBOOK_PREFIX.length);
 
-const QUICK_EVERY = 60_000;
-// A full listing of a large e-book catalogue runs daily in the background; new e-books come in every minute between.
+export const QUICK_EVERY_WS = 15 * 60_000;
+export const QUICK_EVERY_IDLE = 5 * 60_000;
+// A full listing of a large e-book catalogue runs daily in the background; quick checks fill in between.
 const FULL_EVERY = 24 * 3600_000;
+const LIBRARIES_TTL = 12 * 3600_000;
+const DETAIL_CYCLE_CAP = 100;
+const DETAIL_CONCURRENCY = 2;
+const VERIFY_MISSING_LIMIT = 200;
 const PAGE = 200;
 
 export interface SiloEbook {
@@ -397,9 +402,22 @@ async function syncKey(): Promise<SiloKey | null> {
   return name ? siloKeyFor(name) : null;
 }
 
-async function libraries(k: SiloKey): Promise<{ id: string; name: string }[]> {
-  const r = await siloJson<{ items: { id: string; name: string; type: string }[] }>(k, '/user/libraries');
-  return r.items.filter((l) => l.type === 'ebooks');
+const librariesCache = new Map<string, { at: number; items: { id: string; name: string }[] }>();
+
+/** Reset the cached `/user/libraries` list (for tests). */
+export function resetLibrariesCache() {
+  librariesCache.clear();
+}
+
+export async function libraries(k: SiloKey): Promise<{ id: string; name: string }[]> {
+  const cacheKey = `${k.url}:${k.profileId}`;
+  const hit = librariesCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < LIBRARIES_TTL) return hit.items;
+  const r = await siloJson<{ items: { id: string; name: string; type: string }[] }>(k, '/user/libraries', { lane: 'background' });
+  const items = r.items.filter((l) => l.type === 'ebooks').map(({ id, name }) => ({ id, name }));
+  if (librariesCache.size > 500) librariesCache.clear();
+  librariesCache.set(cacheKey, { at: Date.now(), items });
+  return items;
 }
 
 async function* pages(k: SiloKey, libraryId: string, from?: string) {
@@ -407,7 +425,7 @@ async function* pages(k: SiloKey, libraryId: string, from?: string) {
   for (;;) {
     const q = new URLSearchParams({ source: 'query', scope: 'library', library_id: libraryId, type: 'ebook', sort: '-added_at', limit: String(PAGE), skip_total: 'true' });
     if (cursor) q.set('cursor', cursor);
-    const r = await siloJson<{ items: SiloEbook[]; page?: { has_more: boolean; next_cursor?: string } }>(k, `/catalog?${q}`);
+    const r = await siloJson<{ items: SiloEbook[]; page?: { has_more: boolean; next_cursor?: string } }>(k, `/catalog?${q}`, { lane: 'background' });
     const next = r.items.length && r.page?.has_more && r.page.next_cursor && r.page.next_cursor !== cursor ? r.page.next_cursor : null;
     yield { items: r.items, next };
     // Stop on an empty page or a cursor that does not move, whatever has_more says.
@@ -416,8 +434,8 @@ async function* pages(k: SiloKey, libraryId: string, from?: string) {
   }
 }
 
-export async function detailOf(k: SiloKey, contentId: string): Promise<EbookDetail | null> {
-  const res = await siloFetch(k, `/catalog/items/${encodeURIComponent(contentId)}`);
+export async function detailOf(k: SiloKey, contentId: string, lane: SiloLane = 'background'): Promise<EbookDetail | null> {
+  const res = await siloFetch(k, `/catalog/items/${encodeURIComponent(contentId)}`, { lane });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Silo item ${contentId}: HTTP ${res.status}`);
   return (await res.json()) as EbookDetail;
@@ -434,7 +452,7 @@ async function quick(k: SiloKey) {
         return !r || r.removed_at != null;
       });
       for (const e of fresh) {
-        storeEbook(lib.id, e, await detailOf(k, e.content_id).catch(() => null), seen);
+        storeEbook(lib.id, e, await detailOf(k, e.content_id, 'background').catch(() => null), seen);
         added++;
       }
       if (!fresh.length) break;
@@ -452,7 +470,9 @@ async function pool<T>(items: T[], n: number, work: (x: T) => Promise<void>) {
   }));
 }
 
-const detailTodo = db.prepare("SELECT id FROM books WHERE detail_want IS NOT NULL AND detail_at IS NULL AND removed_at IS NULL AND format = 'ebook' ORDER BY detail_want DESC LIMIT 200");
+const detailTodo = db.prepare(
+  `SELECT id FROM books WHERE detail_want IS NOT NULL AND detail_at IS NULL AND removed_at IS NULL AND format = 'ebook' ORDER BY detail_want DESC LIMIT ${DETAIL_CYCLE_CAP}`,
+);
 const wantDetail = db.prepare('UPDATE books SET detail_want = ? WHERE id = ? AND detail_at IS NULL AND (detail_want IS NULL OR detail_want < ?)');
 
 /** Fetch the detail of one e-book soon (someone opened it): ahead of the background queue. */
@@ -465,32 +485,31 @@ export function wantDetailOf(id: string) {
  * Series and publisher come from each e-book's own page, one request each. Only
  * for e-books where they matter: by an author we have audiobooks by (a series
  * place can join them to the audiobook), Danish ones, and pages people open.
+ * Capped to 100 items per cycle at concurrency 2 so backfill stays gently paced.
  */
-async function fillDetails() {
-  if (detailing) return;
-  const k = await syncKey().catch(() => null);
-  if (!k) return;
+export async function fillDetails(explicitKey?: SiloKey): Promise<number> {
+  if (detailing) return 0;
+  const k = explicitKey ?? (await syncKey().catch(() => null));
+  if (!k) return 0;
   detailing = true;
   let done = 0;
   try {
-    for (;;) {
-      const batch = (detailTodo.all() as { id: string }[]).map((r) => r.id);
-      if (!batch.length) break;
-      let failed = 0;
-      await pool(batch, 4, async (id) => {
-        const d = await detailOf(k, contentIdOf(id)).catch(() => undefined);
-        if (d === undefined) {
-          failed++;
-          wantDetail.run(null, id, 99); // leave it for the next pass
-          return;
-        }
-        if (d === null) markEbookRemoved(id);
-        else applyDetail(id, d);
-        if (++done % 500 === 0) log.info(`e-book details: ${done} fetched`);
-      });
-      if (failed === batch.length) break; // Silo is not answering: try again later
-    }
+    const batch = (detailTodo.all() as { id: string }[]).map((r) => r.id);
+    if (!batch.length) return 0;
+    await pool(batch, DETAIL_CONCURRENCY, async (id) => {
+      if (siloCooldownUntil() > Date.now()) return;
+      const d = await detailOf(k, contentIdOf(id), 'background').catch(() => undefined);
+      if (d === undefined) {
+        // On a 429 cooldown leave detail_want untouched for the next cycle; otherwise defer until next rematch.
+        if (siloCooldownUntil() <= Date.now()) wantDetail.run(null, id, 99);
+        return;
+      }
+      if (d === null) markEbookRemoved(id);
+      else applyDetail(id, d);
+      done++;
+    });
     if (done >= 50) log.info(`e-book details: ${done} fetched`);
+    return done;
   } finally {
     detailing = false;
   }
@@ -545,11 +564,14 @@ async function full(k: SiloKey) {
     state.cursor = null;
   }
   log.info(`e-book listing done: ${state.count} listed, ${state.added} new`);
-  // Not listed in a complete pass: ask Silo about each before removing it (lists can shift while paging).
-  const missing = db.prepare("SELECT id FROM books WHERE format = 'ebook' AND removed_at IS NULL AND last_seen_at < ? LIMIT 20000").all(state.started) as { id: string }[];
+  // Not listed in a complete pass: ask Silo about a bounded batch before removing (lists can shift while paging).
+  const missing = db
+    .prepare(`SELECT id FROM books WHERE format = 'ebook' AND removed_at IS NULL AND last_seen_at < ? LIMIT ${VERIFY_MISSING_LIMIT}`)
+    .all(state.started) as { id: string }[];
   let removed = 0;
-  await pool(missing, 4, async (m) => {
-    const d = await detailOf(k, contentIdOf(m.id)).catch(() => undefined);
+  await pool(missing, DETAIL_CONCURRENCY, async (m) => {
+    if (siloCooldownUntil() > Date.now()) return;
+    const d = await detailOf(k, contentIdOf(m.id), 'background').catch(() => undefined);
     if (d === null) {
       db.prepare('UPDATE books SET removed_at = ? WHERE id = ?').run(Date.now(), m.id);
       removed++;
@@ -660,6 +682,13 @@ async function run(kind: 'quick' | 'full') {
 // ---------------- realtime ----------------
 
 let frames = 0;
+let wsSubscribed = false;
+
+/** Polling interval between quick e-book checks: 15 min when realtime WS is subscribed, 5 min when disconnected. */
+export function quickIntervalMs(subscribed = wsSubscribed): number {
+  return subscribed ? QUICK_EVERY_WS : QUICK_EVERY_IDLE;
+}
+
 /**
  * Silo's realtime feed. It has no catalogue channel, only the profile's
  * user_state and notifications; a notification about a new e-book brings a
@@ -678,7 +707,12 @@ async function listen() {
         continue;
       }
       step = `ticket from ${new URL(k.url).host}`;
-      const t = await siloJson<{ ticket: string; protocol: string; max_connection_seconds: number }>(k, '/events/ws-ticket', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const t = await siloJson<{ ticket: string; protocol: string; max_connection_seconds: number }>(k, '/events/ws-ticket', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+        lane: 'background',
+      });
       await new Promise<void>((resolve) => {
         const ws = new WebSocket(`${k.url.replace(/^http/, 'ws')}/api/v2/events/ws`, [t.protocol, `silo.ticket.${t.ticket}`]);
         let debounce: ReturnType<typeof setTimeout> | null = null;
@@ -703,6 +737,7 @@ async function listen() {
           }
           if (!subscribed) {
             subscribed = true;
+            wsSubscribed = true;
             attempt = 0;
             log.info(`subscribed to Silo notifications (${text.slice(0, 160)})`);
             return;
@@ -716,16 +751,24 @@ async function listen() {
         });
         ws.addEventListener('close', () => {
           clearTimeout(close);
+          wsSubscribed = false;
           resolve();
         });
-        ws.addEventListener('error', () => ws.close());
+        ws.addEventListener('error', () => {
+          wsSubscribed = false;
+          ws.close();
+        });
       });
     } catch (e) {
+      wsSubscribed = false;
       refused = `${step}: ${errText(e)}`.slice(0, 300);
+    } finally {
+      wsSubscribed = false;
     }
     if (refused) log.info(`Silo realtime: ${refused}`);
     await sleep(subscribed ? 5_000 : Math.min(30 * 60_000, 30_000 * 2 ** attempt));
   }
+  wsSubscribed = false;
   log.info('Silo realtime events off; polling only');
 }
 
@@ -739,7 +782,7 @@ export function startEbookJob() {
     // A full pass when one is due (by the stored time, so a restart does not start one) or unfinished.
     for (;;) {
       await run('quick');
-      await sleep(QUICK_EVERY);
+      await sleep(quickIntervalMs());
     }
   })();
 }
@@ -750,6 +793,7 @@ export function ebookStatus() {
     total: n("SELECT count(*) n FROM books WHERE format = 'ebook' AND removed_at IS NULL"),
     versionsOfAudiobooks: Number(kvGet('ebooks.joined') ?? 0), // as of the last regrouping
     detailsWaiting: n("SELECT count(*) n FROM books WHERE detail_want IS NOT NULL AND detail_at IS NULL"),
+    wsSubscribed,
     lastFull: JSON.parse(kvGet('ebooks.lastFull') ?? 'null'),
     pass: JSON.parse(kvGet('ebooks.pass') ?? 'null'),
     progress: JSON.parse(kvGet('ebooks.progress') ?? 'null'),

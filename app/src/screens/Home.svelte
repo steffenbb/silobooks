@@ -142,7 +142,7 @@
 
   onMount(() => {
     const lib = auth.libraryId ?? '';
-    loadProgress(true);
+    loadProgress();
     cached('home.shelves', 60_000, () => abs.get<AbsShelf[]>(`/api/libraries/${lib}/personalized?limit=14&include=numEpisodesIncomplete`)).then((s) => (shelves = s)).catch(() => {});
     type HomeData = {
       popular: Record<PopularKey, Card[]>;

@@ -20,8 +20,8 @@ import { seal, newId } from './crypto.ts';
 import { errText, logger } from './log.ts';
 import { connectSilo, disconnectSilo, hasSiloSession } from './siloSession.ts';
 import { siloKeyFor } from './silo.ts';
-import { cover, startCoverSweep } from './covers.ts';
-import { absFetch, absJson, absLogin, AbsAuthError, loadSession, serviceSession, type Session } from './abs.ts';
+import { cover, MASTER_WIDTH, startCoverSweep } from './covers.ts';
+import { absFetch, absFileFetch, absLogin, AbsAuthError, clearRedirectCache, getMe, invalidateMeCache, loadSession, type Session } from './abs.ts';
 import { fetchMissing, browse, catalogCount, fillTags, catalogStatus, genres, getBook, getBooks, search, seriesBooks, nextInSeries, personSummary, startCatalogJob, syncCatalog, versionsOf, resolvePreferred, popularList, verifyBooks, startRemovalCheckJob, alternativesTo, type PopularList, type Sort } from './catalog.ts';
 import { popularityStatus, startPopularityJob } from './popularity.ts';
 import { backfillWorks, preferences, setPreference } from './works.ts';
@@ -36,7 +36,7 @@ import { queueProgress, startSilotrackJob, silotrackStatus } from './silotrack.t
 
 import { FOLLOW_KINDS, follow, followedNew, follows, inWishlist, isFollowing, markFollowsSeen, setWish, wishlist, type FollowKind } from './social.ts';
 import { clientIp, RateLimiter, rateLimit, rateLimitResponse } from './ratelimit.ts';
-import { isLocalOrIpHost, isSafePushEndpoint, sameSite, sanitizeProxyHeaders, securityHeaders } from './security.ts';
+import { isLocalOrIpHost, isSafePushEndpoint, sanitizeProxyHeaders, securityHeaders } from './security.ts';
 
 const log = logger('http');
 const COOKIE = 'bh_sid';
@@ -130,6 +130,8 @@ function currentSession(c: Context): Session | null {
 app.post('/api/auth/logout', async (c) => {
   const s = currentSession(c);
   if (s) {
+    invalidateMeCache(s.absUserId);
+    clearRedirectCache(s.absUserId);
     await absFetch(s, '/logout', { method: 'POST' }).catch(() => undefined);
     db.prepare('DELETE FROM sessions WHERE id = ?').run(s.id);
     // Signed out everywhere here: sign out of the Silo session for e-books too
@@ -178,8 +180,7 @@ function copyHeaders(res: Response, out: Headers, names: string[]) {
 /** Your listening places and bookmarks, without the rest of Silo's (large) user record. */
 app.get('/api/me/lite', async (c) => {
   const s = c.get('session');
-  type P = { id?: string; libraryItemId: string; episodeId?: string | null; currentTime: number; duration: number; progress: number; isFinished: boolean; lastUpdate: number; startedAt?: number; finishedAt?: number | null; hideFromContinueListening?: boolean };
-  const me = await absJson<{ mediaProgress?: P[]; bookmarks?: { libraryItemId: string; time: number; title: string; createdAt: number }[] }>(s, '/api/me');
+  const me = await getMe(s);
   c.header('cache-control', 'no-store');
   return c.json({
     mediaProgress: (me.mediaProgress ?? [])
@@ -209,29 +210,20 @@ app.all('/api/abs/*', async (c) => {
     if (v) headers[h] = v;
   }
   let body: string | null = null;
+  const isWrite = method === 'POST' || method === 'PATCH' || method === 'PUT' || method === 'DELETE';
   if (!['GET', 'HEAD'].includes(method)) body = await c.req.text();
 
   hookRequest(s, method, path, body);
+  if (isWrite) invalidateMeCache(s.absUserId);
 
-  let res = await absFetch(s, path, { method, headers, body, signal: c.req.raw.signal });
-  // Silo answers audio requests with a redirect to its download host (signed URL, no CORS).
-  // Follow redirects manually (up to 5 hops), re-validating https + sameSite on every hop.
-  if (res.status >= 300 && res.status < 400 && res.headers.get('location') && /^\/api\/items\/[^/]+\/file\//.test(path)) {
-    const absHost = new URL(config.absUrl).hostname;
-    const fh: Record<string, string> = { 'User-Agent': config.userAgent };
-    for (const h of ['range', 'if-range']) {
-      const v = c.req.header(h);
-      if (v) fh[h] = v;
-    }
-    let currentUrl = new URL(config.absUrl);
-    for (let hop = 0; hop < 5 && res.status >= 300 && res.status < 400 && res.headers.get('location'); hop++) {
-      const target = new URL(res.headers.get('location')!, currentUrl);
-      if (target.protocol !== 'https:' || isLocalOrIpHost(target.hostname) || !sameSite(target.hostname, absHost)) {
-        return c.json({ error: 'bad redirect' }, 502);
-      }
-      currentUrl = target;
-      res = await fetch(target, { method: method === 'HEAD' ? 'HEAD' : 'GET', headers: fh, redirect: 'manual', signal: c.req.raw.signal });
-    }
+  let res: Response;
+  if ((method === 'GET' || method === 'HEAD') && /^\/api\/items\/[^/]+\/file\//.test(path)) {
+    const r = await absFileFetch(s, path, method, headers, c.req.raw.signal);
+    if ('badRedirect' in r) return c.json({ error: 'bad redirect' }, 502);
+    res = r.res;
+  } else {
+    res = await absFetch(s, path, { method, headers, body, signal: c.req.raw.signal });
+    if (isWrite) invalidateMeCache(s.absUserId);
   }
   const out = new Headers();
   copyHeaders(res, out, PASS_RES);
@@ -293,17 +285,18 @@ app.get('/api/cover/:id', async (c) => {
   let ttl = 604800;
   let load: () => Promise<Response>;
   if (isEbookId(id)) {
-    // Silo's e-book posters are short-lived signed URLs, refreshed by every e-book pass
+    // Silo's e-book posters are short-lived signed URLs, refreshed by every e-book pass.
+    // Fetch the higher-resolution poster once so the saved 800px master can serve all widths locally.
     const row = db.prepare('SELECT cover_url FROM books WHERE id = ?').get(id) as { cover_url: string | null } | undefined;
     if (!row?.cover_url) return c.body(null, 404);
     const original = row.cover_url;
-    const url = w > 300 ? original.replace('/w300.', '/w500.') : original;
+    const url = original.replace('/w300.', '/w500.');
     ttl = 86400;
     load = async () => {
       const res = await fetch(url, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) });
       return !res.ok && url !== original ? fetch(original, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) }) : res;
     };
-  } else load = () => fetch(`${config.absUrl}/api/items/${id}/cover?width=${w}&format=webp`, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) });
+  } else load = () => fetch(`${config.absUrl}/api/items/${id}/cover?width=${MASTER_WIDTH}&format=webp`, { headers: { 'User-Agent': config.userAgent }, signal: AbortSignal.timeout(20_000) });
   const out = await cover(id, w, load, coverMissGate(c)).catch((e) => {
     log.warn(`cover ${id}: ${errText(e)}`);
     return null;
@@ -623,7 +616,11 @@ app.put('/api/ebooks/:id/progress', async (c) => {
 });
 
 /** The newest place in any version of the book (audiobook or e-book), to continue from when switching. */
-app.get('/api/books/:id/place', async (c) => c.json({ place: await workPlace(c.get('session'), c.req.param('id')) }));
+app.get('/api/books/:id/place', async (c) => {
+  const f = c.req.query('for');
+  const forFormat = f === 'audio' || f === 'ebook' ? f : undefined;
+  return c.json({ place: await workPlace(c.get('session'), c.req.param('id'), forFormat) });
+});
 
 app.post('/api/works/resolve', async (c) => {
   const { ids } = await c.req.json<{ ids?: string[] }>().catch(() => ({ ids: [] as string[] }));

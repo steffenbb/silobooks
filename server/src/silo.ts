@@ -7,9 +7,40 @@
  * reader's Silo login name. Keys are kept in memory for a few minutes only.
  */
 import { config } from './config.ts';
+import { logger } from './log.ts';
 import { thFetch } from './th.ts';
+import { parseRetryAfterMs, sleepAbortable, TokenBucket } from './util.ts';
 
+const log = logger('silo');
 const KEY_TTL = 10 * 60_000;
+
+export type SiloLane = 'interactive' | 'background';
+export interface SiloRequestInit extends RequestInit {
+  lane?: SiloLane;
+}
+
+/** Background sync/backfill lane (1.5 req/s, burst 5); interactive reading uses its own lane so backfill never starves readers. */
+let bgBucket = new TokenBucket(1.5, 5);
+let interactiveBucket = new TokenBucket(10, 30);
+let cooldownUntil = 0;
+
+/** Epoch ms until which background Silo v2 calls are paused due to a 429 response. */
+export function siloCooldownUntil(): number {
+  return cooldownUntil;
+}
+
+/** Reset rate limiters and cooldown state (for tests). */
+export function resetSiloLimiter(opts?: { bgRate?: number; bgBurst?: number }) {
+  bgBucket = new TokenBucket(opts?.bgRate ?? 1.5, opts?.bgBurst ?? 5);
+  interactiveBucket = new TokenBucket(10, 30);
+  cooldownUntil = 0;
+}
+
+async function waitCooldown(signal?: AbortSignal | null) {
+  while (Date.now() < cooldownUntil) {
+    await sleepAbortable(cooldownUntil - Date.now(), signal);
+  }
+}
 
 export interface SiloKey {
   url: string;
@@ -53,7 +84,7 @@ async function renewKey(k: SiloKey): Promise<boolean> {
   return false;
 }
 
-export async function siloFetch(k: SiloKey, path: string, init: RequestInit = {}): Promise<Response> {
+export async function siloFetch(k: SiloKey, path: string, init: SiloRequestInit = {}): Promise<Response> {
   const res = await siloSend(k, path, init);
   // A request body that is a stream can not be sent twice
   if (res.status !== 401 || (init.body && typeof init.body !== 'string')) return res;
@@ -61,16 +92,33 @@ export async function siloFetch(k: SiloKey, path: string, init: RequestInit = {}
   return siloSend(k, path, init);
 }
 
-async function siloSend(k: SiloKey, path: string, init: RequestInit): Promise<Response> {
-  const headers = new Headers(init.headers);
+async function siloSend(k: SiloKey, path: string, init: SiloRequestInit): Promise<Response> {
+  const { lane = 'interactive', ...fetchInit } = init;
+  if (lane === 'background') {
+    await waitCooldown(fetchInit.signal);
+    await bgBucket.take();
+    await waitCooldown(fetchInit.signal);
+  } else {
+    await interactiveBucket.take();
+  }
+  const headers = new Headers(fetchInit.headers);
   headers.set('Authorization', `Bearer ${k.apiKey}`);
   headers.set('X-Profile-Id', k.profileId);
   if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   headers.set('User-Agent', config.userAgent);
-  return fetch(`${k.url}/api/v2${path}`, { ...init, headers, signal: init.signal ?? AbortSignal.timeout(60_000) });
+  const res = await fetch(`${k.url}/api/v2${path}`, { ...fetchInit, headers, signal: fetchInit.signal ?? AbortSignal.timeout(60_000) });
+  if (res.status === 429) {
+    const delayMs = parseRetryAfterMs(res.headers.get('retry-after'));
+    const until = Date.now() + delayMs;
+    if (until > cooldownUntil) {
+      cooldownUntil = until;
+      log.warn(`Silo v2 429 on ${path.split('?')[0]}: pausing background calls for ${Math.round(delayMs / 1000)}s`);
+    }
+  }
+  return res;
 }
 
-export async function siloJson<T>(k: SiloKey, path: string, init: RequestInit = {}): Promise<T> {
+export async function siloJson<T>(k: SiloKey, path: string, init: SiloRequestInit = {}): Promise<T> {
   const res = await siloFetch(k, path, init);
   if (!res.ok) throw new Error(`Silo ${path.split('?')[0]}: HTTP ${res.status} ${(await res.text()).replace(/\s+/g, ' ').slice(0, 300)}`);
   return (await res.json()) as T;

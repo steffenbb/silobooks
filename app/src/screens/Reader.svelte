@@ -11,7 +11,7 @@
   import Toggle from '../components/Toggle.svelte';
   import { ChevronLeft, List, Type, X, Minus, Plus, Headphones, Bookmark, BookmarkCheck, Search, Copy, Trash2, NotebookPen, Share2 } from '@lucide/svelte';
   import { share } from '../lib/share.ts';
-  import { savePlace, localPlace } from '../lib/ebookPlace.ts';
+  import { savePlace, storeLocalPlace, localPlace } from '../lib/ebookPlace.ts';
   import type { Book, Rendition, NavItem, EpubCFI } from 'epubjs';
 
   const id = router.route.params.id!;
@@ -86,17 +86,21 @@
   function save(now = false): Promise<unknown> | undefined {
     if (!lastCfi || !fileId) return;
     if (saveTimer) clearTimeout(saveTimer);
+    const body = JSON.stringify({ fileId, location: lastCfi, progress: fraction });
+    if (body === saved) return now ? Promise.resolve() : undefined;
+    // Persist immediately on-device so force-close/offline never loses a page turn; debounce server sync to 20s.
+    storeLocalPlace(id, { fileId, location: lastCfi, progress: fraction }, Date.now());
     const send = () => {
       saveTimer = null;
-      const body = JSON.stringify({ fileId, location: lastCfi, progress: fraction });
-      if (body === saved) return Promise.resolve();
-      saved = body;
+      const cur = JSON.stringify({ fileId, location: lastCfi, progress: fraction });
+      if (cur === saved) return Promise.resolve();
+      saved = cur;
       lastSavedAt = Date.now();
       // Kept on the device first (offline reading is not lost), then sent with keepalive so the last one leaves with the page.
       return savePlace(id, { fileId, location: lastCfi, progress: fraction }, lastSavedAt);
     };
     if (now) return send();
-    saveTimer = setTimeout(send, 2500);
+    saveTimer = setTimeout(send, 20_000);
   }
 
   /** The audiobook of this book, to switch to from where you are reading. */
@@ -602,8 +606,8 @@
     try {
       const [i, wp] = await Promise.all([
         // The last copy stands in offline; the book itself is kept by the service worker.
-        cached<EbookInfo>(`ebookinfo.${id}`, 0, () => api.get<EbookInfo>(`/api/ebooks/${encodeURIComponent(id)}`)),
-        api.get<{ place: WorkPlace | null }>(`/api/books/${encodeURIComponent(id)}/place`).catch(() => ({ place: null })),
+        cached<EbookInfo>(`ebookinfo.${id}`, 30_000, () => api.get<EbookInfo>(`/api/ebooks/${encodeURIComponent(id)}`)),
+        api.get<{ place: WorkPlace | null }>(`/api/books/${encodeURIComponent(id)}/place?for=ebook`).catch(() => ({ place: null })),
       ]);
       info = i;
       const file = i.files.find((f) => f.format === 'epub') ?? i.files.find((f) => f.format === 'pdf') ?? i.files[0];
@@ -756,6 +760,7 @@
     document.removeEventListener('visibilitychange', onHide);
     window.removeEventListener('keyup', onKey);
     invalidate('home.all');
+    invalidate(`ebookinfo.${id}`);
     rendition?.destroy();
     book?.destroy();
     if (pdfBlob) URL.revokeObjectURL(pdfBlob);

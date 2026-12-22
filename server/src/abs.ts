@@ -2,7 +2,8 @@ import { config } from './config.ts';
 import { db } from './db.ts';
 import { open, seal } from './crypto.ts';
 import { logger } from './log.ts';
-import { TokenBucket } from './util.ts';
+import { isLocalOrIpHost, sameSite } from './security.ts';
+import { parseRetryAfterMs, sleepAbortable, TokenBucket } from './util.ts';
 
 const log = logger('abs');
 
@@ -54,6 +55,33 @@ function bucketFor(userId: string) {
 }
 
 const CATALOGUE = /^\/api\/(libraries|authors|series|search|items\/[^/]+$|items\/batch)/;
+let cooldownUntil = 0;
+
+/** Shared epoch ms until which rate-limited / background ABS calls pause after a 429. */
+export function absCooldownUntil(): number {
+  return cooldownUntil;
+}
+
+/** Reset ABS token buckets and 429 cooldown (for tests). */
+export function resetAbsLimiter() {
+  buckets.clear();
+  cooldownUntil = 0;
+}
+
+/** True when this ABS path + method must pass through the per-user TokenBucket. */
+export function isBucketedAbsRequest(path: string, method = 'GET'): boolean {
+  const pathname = path.split('?')[0]!;
+  const m = method.toUpperCase();
+  if (m === 'GET' && CATALOGUE.test(pathname)) return true;
+  if (m === 'POST' && pathname === '/api/items/batch/get') return true;
+  return false;
+}
+
+async function waitAbsCooldown(signal?: AbortSignal | null) {
+  while (Date.now() < cooldownUntil) {
+    await sleepAbortable(cooldownUntil - Date.now(), signal);
+  }
+}
 
 export class AbsAuthError extends Error {}
 
@@ -105,14 +133,22 @@ export interface AbsRequest {
   headers?: Record<string, string>;
   body?: BodyInit | null;
   signal?: AbortSignal;
+  lane?: 'interactive' | 'background';
 }
 
 /** Fetch an ABS path with the session's token, rate-limited, refreshing once on 401. */
 export async function absFetch(s: Session, path: string, init: AbsRequest = {}): Promise<Response> {
-  if (CATALOGUE.test(path.split('?')[0]!) && (init.method ?? 'GET') === 'GET') await bucketFor(s.absUserId).take();
+  const method = (init.method ?? 'GET').toUpperCase();
+  const bucketed = isBucketedAbsRequest(path, method);
+  const respectCooldown = bucketed || init.lane === 'background';
+  if (respectCooldown) await waitAbsCooldown(init.signal);
+  if (bucketed) {
+    await bucketFor(s.absUserId).take();
+    await waitAbsCooldown(init.signal);
+  }
   const doFetch = () =>
     fetch(`${config.absUrl}${path}`, {
-      method: init.method ?? 'GET',
+      method,
       headers: { 'User-Agent': config.userAgent, ...init.headers, Authorization: `Bearer ${s.accessToken}` },
       body: init.body ?? null,
       signal: init.signal,
@@ -135,6 +171,14 @@ export async function absFetch(s: Session, path: string, init: AbsRequest = {}):
       if (ok) res = await doFetch();
     }
   }
+  if (res.status === 429) {
+    const delayMs = parseRetryAfterMs(res.headers.get('retry-after'));
+    const until = Date.now() + delayMs;
+    if (until > cooldownUntil) {
+      cooldownUntil = until;
+      log.warn(`ABS 429 on ${method} ${path.split('?')[0]}: pausing calls for ${Math.round(delayMs / 1000)}s`);
+    }
+  }
   if (res.status === 401) throw new AbsAuthError('Silo session expired');
   return res;
 }
@@ -147,6 +191,160 @@ export async function absJson<T>(s: Session, path: string, init: AbsRequest = {}
   if (!res.ok) throw new Error(`ABS ${init.method ?? 'GET'} ${path} -> ${res.status}`);
   const text = await res.text();
   return (text ? JSON.parse(text) : null) as T;
+}
+
+// ---------------- /api/me short per-user cache ----------------
+
+export interface AbsMeProgress {
+  id?: string;
+  libraryItemId: string;
+  episodeId?: string | null;
+  currentTime: number;
+  duration: number;
+  progress: number;
+  isFinished: boolean;
+  lastUpdate: number;
+  startedAt?: number;
+  finishedAt?: number | null;
+  hideFromContinueListening?: boolean;
+}
+
+export interface AbsMeBookmark {
+  libraryItemId: string;
+  time: number;
+  title: string;
+  createdAt: number;
+}
+
+export interface AbsMe {
+  mediaProgress?: AbsMeProgress[];
+  bookmarks?: AbsMeBookmark[];
+}
+
+const ME_CACHE_TTL = 20_000;
+const meCache = new Map<string, { at: number; data: AbsMe }>();
+const meInflight = new Map<string, Promise<AbsMe>>();
+const meVersion = new Map<string, number>();
+
+/** Invalidate the short `/api/me` cache for a user (e.g. after a progress/bookmark write). */
+export function invalidateMeCache(absUserId: string) {
+  meCache.delete(absUserId);
+  meInflight.delete(absUserId);
+  meVersion.set(absUserId, (meVersion.get(absUserId) ?? 0) + 1);
+}
+
+/** Clear all cached `/api/me` entries (for tests). */
+export function clearMeCache() {
+  meCache.clear();
+  meInflight.clear();
+  meVersion.clear();
+}
+
+/** Cached `GET /api/me` (20s per user) with in-flight deduplication across `/api/me/lite` and `workPlace()`. */
+export async function getMe(s: Session, force = false): Promise<AbsMe> {
+  const uid = s.absUserId;
+  if (!force) {
+    const hit = meCache.get(uid);
+    if (hit && Date.now() - hit.at < ME_CACHE_TTL) return hit.data;
+    const running = meInflight.get(uid);
+    if (running) return running;
+  }
+  const ver = meVersion.get(uid) ?? 0;
+  const p = absJson<AbsMe>(s, '/api/me')
+    .then((data) => {
+      if ((meVersion.get(uid) ?? 0) === ver) {
+        if (meCache.size > 500) meCache.clear();
+        meCache.set(uid, { at: Date.now(), data });
+      }
+      return data;
+    })
+    .finally(() => {
+      if (meInflight.get(uid) === p) meInflight.delete(uid);
+    });
+  if (!force) meInflight.set(uid, p);
+  return p;
+}
+
+// ---------------- 302 signed file redirect cache ----------------
+
+const REDIRECT_TTL = 3 * 60_000;
+const REDIRECT_MAX = 500;
+const redirectCache = new Map<string, { url: string; at: number }>();
+
+export function clearRedirectCache(absUserId?: string) {
+  if (!absUserId) return void redirectCache.clear();
+  const prefix = `${absUserId}:`;
+  for (const k of redirectCache.keys()) if (k.startsWith(prefix)) redirectCache.delete(k);
+}
+
+export function redirectCacheSize() {
+  return redirectCache.size;
+}
+
+function setCachedRedirect(key: string, url: string) {
+  redirectCache.delete(key);
+  while (redirectCache.size >= REDIRECT_MAX) {
+    const oldest = redirectCache.keys().next().value;
+    if (oldest === undefined) break;
+    redirectCache.delete(oldest);
+  }
+  redirectCache.set(key, { url, at: Date.now() });
+}
+
+/**
+ * Fetch an ABS audio file (`/api/items/:id/file/...`), caching the 302 signed
+ * download URL per `(absUserId, path)` for 3 minutes (max 500 entries) so Range
+ * requests jump straight to the signed host. Falls back to `absFetch` if the
+ * signed host returns 401/403/410.
+ */
+export async function absFileFetch(
+  s: Session,
+  path: string,
+  method: 'GET' | 'HEAD',
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<{ res: Response } | { badRedirect: true }> {
+  const fh: Record<string, string> = { 'User-Agent': config.userAgent };
+  for (const [k, v] of Object.entries(headers)) {
+    const lk = k.toLowerCase();
+    if ((lk === 'range' || lk === 'if-range') && v) fh[lk] = v;
+  }
+  const cacheKey = `${s.absUserId}:${path}`;
+  const hit = redirectCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < REDIRECT_TTL) {
+    try {
+      const direct = await fetch(hit.url, { method, headers: fh, redirect: 'manual', signal });
+      const expired = direct.status === 401 || direct.status === 403 || direct.status === 410;
+      const redirected = direct.status >= 300 && direct.status < 400 && !!direct.headers.get('location');
+      if (!expired && !redirected) return { res: direct };
+      void direct.body?.cancel().catch(() => {});
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
+    redirectCache.delete(cacheKey);
+  } else if (hit) {
+    redirectCache.delete(cacheKey);
+  }
+
+  let res = await absFetch(s, path, { method, headers, signal });
+  if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+    const absHost = new URL(config.absUrl).hostname;
+    let currentUrl = new URL(config.absUrl);
+    for (let hop = 0; hop < 5 && res.status >= 300 && res.status < 400 && res.headers.get('location'); hop++) {
+      const target = new URL(res.headers.get('location')!, currentUrl);
+      if (target.protocol !== 'https:' || isLocalOrIpHost(target.hostname) || !sameSite(target.hostname, absHost)) {
+        void res.body?.cancel().catch(() => {});
+        return { badRedirect: true };
+      }
+      void res.body?.cancel().catch(() => {});
+      currentUrl = target;
+      res = await fetch(target, { method, headers: fh, redirect: 'manual', signal });
+    }
+    if ((res.status >= 200 && res.status < 300) || res.status === 304) {
+      setCachedRedirect(cacheKey, currentUrl.href);
+    }
+  }
+  return { res };
 }
 
 export interface LoginResult {

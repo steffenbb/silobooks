@@ -51,6 +51,13 @@ async function send(id: string, p: LocalPlace): Promise<boolean> {
   }
 }
 
+/** Persist the place on this device immediately without sending over the network. */
+export function storeLocalPlace(id: string, p: Omit<LocalPlace, 'at' | 'sent'>, at = Date.now()) {
+  const m = all();
+  m[id] = { ...p, at, sent: false };
+  store(m);
+}
+
 /** Keep the place here, then send it. */
 export async function savePlace(id: string, p: Omit<LocalPlace, 'at' | 'sent'>, at = Date.now()) {
   const m = all();
