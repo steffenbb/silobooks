@@ -10,8 +10,8 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
-    "@google/genai": "^3.11.1",
-    "@hono/node-server": "^2.1.12",
+    "@google/genai": "^3.12.0",
+    "@hono/node-server": "^2.1.13",
     "google-auth-library": "^11.4.1",
     "hono": "^5.0.3",
     "sharp": "^0.35.6",
