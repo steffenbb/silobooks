@@ -34,7 +34,7 @@ SiloBooks itself is **not** a fork. It is a separate app written for this ecosys
 ```
 app/      Svelte 5 + Vite + Tailwind 4 PWA (no framework router; own router with View Transitions)
   public/sw.js         hand-written service worker (shell, covers, offline audio from chunks)
-server/   Node 24 + Hono, TypeScript run directly by Node (type stripping), SQLite via node:sqlite
+server/   Node 26 + Hono, TypeScript run directly by Node (type stripping), SQLite via node:sqlite
   src/abs.ts           Silo session store, token refresh, per-user rate limiting (Silo allows ~5 req/s)
   src/index.ts         auth, /api/abs/* relay (Silo has no CORS), catalogue, metadata, free shelf, static files
   src/catalog.ts       catalogue mirror + FTS5 search
