@@ -13,20 +13,20 @@
   "dependencies": {
     "@fontsource-variable/fraunces": "^5.3.2",
     "@fontsource-variable/inter": "^5.3.2",
-    "@lucide/svelte": "^1.91.0",
+    "@lucide/svelte": "^1.94.0",
     "epubjs": "^0.3.93",
     "idb": "^8.0.4",
-    "ios-haptics": "^3.3.0"
+    "ios-haptics": "^3.4.0"
   },
   "devDependencies": {
     "@sveltejs/ts-content-mapper": "^0.2.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tailwindcss/vite": "^4.3.5",
-    "svelte": "^5.61.0",
-    "svelte-check": "^4.8.0",
+    "svelte": "^5.62.0",
+    "svelte-check": "^4.8.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
-    "vite": "^8.4.3",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
 }
