@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # SiloBooks: Svelte PWA + Node relay/API in one small image.
 
-FROM node:24-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 COPY app/package.json app/
@@ -11,7 +11,7 @@ COPY app app
 COPY server server
 RUN npm run build && npm --workspace server run typecheck
 
-FROM node:24-alpine
+FROM node:26-alpine
 # ffmpeg stitches and encodes the AI-read chapters (server/src/tts)
 RUN apk add --no-cache ffmpeg
 ENV NODE_ENV=production \
