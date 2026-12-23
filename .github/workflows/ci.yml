@@ -24,6 +24,10 @@ jobs:
           node-version: 24
           cache: npm
 
+      # The TTS pipeline tests stitch audio with ffmpeg, as the production image does.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Install dependencies (workspaces)
         run: npm ci --no-audit --no-fund
 
