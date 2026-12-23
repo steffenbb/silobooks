@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck, test and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # The TTS pipeline tests stitch audio with ffmpeg, as the production image does.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install dependencies (workspaces)
+        run: npm ci --no-audit --no-fund
+
+      - name: Server typecheck
+        run: npm --workspace server run typecheck
+
+      - name: Server tests
+        run: npm --workspace server run test
+
+      - name: App svelte-check
+        run: npm --workspace app run check
+
+      - name: App tests
+        run: npm --workspace app run test
+
+      - name: App build
+        run: npm --workspace app run build
+
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: silobooks:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
