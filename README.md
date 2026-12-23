@@ -1,9 +1,19 @@
 # SiloBooks
 
+[![CI](https://github.com/steffenbb/silobooks/actions/workflows/ci.yml/badge.svg)](https://github.com/steffenbb/silobooks/actions/workflows/ci.yml)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+
 An audiobook and e-book app for Silo, installable on iPhone and Android as a PWA.
 You sign in with your Silo account. Books stream from Silo's Audiobookshelf-compatible
 endpoint, can be downloaded for offline listening, and listening progress is saved back to Silo
 (and, optionally, to SiloTrack).
+
+## Related projects
+
+- **[Silo](https://github.com/Silo-Server/silo-server)**: the media server SiloBooks is built for. It holds the audiobooks, e-books, accounts and listening progress.
+- **[SiloTrack](https://github.com/steffenbb/silotrack)**: an optional companion media tracker. It is a heavily customised fork of [FuzzyGrim/Yamtrack](https://github.com/FuzzyGrim/Yamtrack), also under the AGPL-3.0. SiloBooks can sync progress, ratings and friends to it.
+
+SiloBooks itself is **not** a fork. It is a separate app written for this ecosystem (see [Licence](#licence)).
 
 ## Features
 
@@ -117,4 +127,12 @@ Readers never share keys: SiloTrack gives SiloBooks each reader's own Silo key (
 
 The service account needs **Vertex AI User** on the project and **Storage Object Admin** on the bucket. `GET /api/status` shows the queue, spend and running jobs under `tts`.
 
-This app is our own code. It follows Audiobookshelf's API behaviour but contains no Audiobookshelf code.
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately as described in [SECURITY.md](SECURITY.md). For questions, use [SiloTrack Discussions](https://github.com/steffenbb/silotrack/discussions).
+
+## Licence
+
+SiloBooks is free software, licensed under the **[GNU Affero General Public License v3.0](LICENSE)** (`AGPL-3.0-only`), the same licence as SiloTrack and Yamtrack. If you run a modified version as a network service, you must offer its source code to its users.
+
+This app is our own code. It follows Audiobookshelf's API behaviour but contains no Audiobookshelf code. Third-party data and content keep their own licences (see [Data sources and credits](#data-sources-and-credits)).
