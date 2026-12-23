@@ -10,7 +10,7 @@ Thanks for helping out. SiloBooks is an audiobook and e-book PWA for [Silo](http
 
 ## Setup
 
-You need Node.js 24 (any version ≥ 22.18 works for development) and npm. `ffmpeg` is needed for the TTS pipeline tests and for AI-read chapters.
+You need Node.js 26, the version the Docker image and CI use (any version ≥ 22.18 works for development) and npm. `ffmpeg` is needed for the TTS pipeline tests and for AI-read chapters.
 
 ```sh
 git clone https://github.com/steffenbb/silobooks.git
