@@ -10,5 +10,8 @@
     "start": "npm --workspace server run start",
     "test": "npm --workspace server run test && npm --workspace app run test"
   },
-  "engines": { "node": ">=22.18" }
+  "engines": { "node": ">=22.18" },
+  "overrides": {
+    "@xmldom/xmldom": "^0.8.15"
+  }
 }
