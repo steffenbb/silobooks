@@ -2,7 +2,8 @@
 // turned them on for, also when the app is closed. Keys (VAPID) are made once and kept
 // in the database, the private one sealed like the stored Silo tokens.
 
-import webpush from 'web-push';
+// web-push 4 is an ES module with named exports only (no default export).
+import { generateVAPIDKeys, sendNotification, setVapidDetails, WebPushError } from 'web-push';
 import { config } from './config.ts';
 import { db, kvGet, kvSet } from './db.ts';
 import { seal, open } from './crypto.ts';
@@ -18,7 +19,7 @@ function keys(): { publicKey: string; privateKey: string } {
     const k = JSON.parse(stored) as { publicKey: string; privateKey: string };
     return { publicKey: k.publicKey, privateKey: open(k.privateKey) };
   }
-  const k = webpush.generateVAPIDKeys();
+  const k = generateVAPIDKeys();
   kvSet('push.vapid', JSON.stringify({ publicKey: k.publicKey, privateKey: seal(k.privateKey) }));
   return k;
 }
@@ -28,7 +29,7 @@ function setup() {
   if (ready) return;
   const k = keys();
   // The contact Push services see: the app's own address, nobody's personal details.
-  webpush.setVapidDetails(config.vapidSubject, k.publicKey, k.privateKey);
+  setVapidDetails(config.vapidSubject, k.publicKey, k.privateKey);
   ready = true;
 }
 
@@ -73,10 +74,10 @@ export async function sendTo(userId: string, msg: (lang: 'da' | 'en') => Msg): P
   let sent = 0;
   for (const s of subs) {
     try {
-      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(msg(s.lang)), { TTL: 24 * 3600, urgency: 'low' });
+      await sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(msg(s.lang)), { TTL: 24 * 3600, urgency: 'low' });
       sent++;
     } catch (e) {
-      const code = (e as { statusCode?: number }).statusCode;
+      const code = e instanceof WebPushError ? e.statusCode : undefined;
       if (code === 404 || code === 410) unsubscribe(s.endpoint);
       else log.warn(`push failed (${code ?? '?'}): ${errText(e)}`);
     }
