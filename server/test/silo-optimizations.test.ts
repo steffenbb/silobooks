@@ -9,8 +9,8 @@ const dir = mkdtempSync(join(tmpdir(), 'sb-opt-'));
 process.env.DATA_DIR = dir;
 process.env.ABS_URL = 'https://abs.example.test';
 process.env.SESSION_SECRET = 'test-secret-0123456789abcdef0123456789abcdef';
-process.env.SILOTRACK_URL = 'https://track.example.test';
-process.env.SILOTRACK_BOOK_SECRET = 'test-bridge-secret';
+process.env.LANTERN_TRACK_URL = 'https://track.example.test';
+process.env.LANTERN_TRACK_BOOK_SECRET = 'test-bridge-secret';
 
 const { db, kvSet } = await import('../src/db.ts');
 const { seal } = await import('../src/crypto.ts');

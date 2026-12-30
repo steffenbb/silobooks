@@ -1,5 +1,5 @@
 /**
- * Mood tags per work, in SiloTrack's tag keys (its integrations/tags.py), so taste
+ * Mood tags per work, in Lantern Track's tag keys (its integrations/tags.py), so taste
  * learnt from films and series can pick books and the other way round, and a mood link
  * (?tags=hyggelig,jul) means the same in both apps.
  *
@@ -13,7 +13,7 @@ import { sleep } from './util.ts';
 
 const log = logger('moods');
 
-/** SiloTrack's keys that fit books, with names for reasons and chips. Screen-only keys are left out. */
+/** Lantern Track's keys that fit books, with names for reasons and chips. Screen-only keys are left out. */
 export const MOODS: Record<string, { da: string; en: string }> = {
   hyggelig: { da: 'Hyggelig', en: 'Cosy' },
   feelgood: { da: 'Feelgood', en: 'Feel-good' },
@@ -148,10 +148,10 @@ async function fillFromGenres() {
 
 // ---------------- Cloudflare Workers AI ----------------
 //
-// The same Cloudflare account and token as SiloTrack (WORKER_ID, WORKER_API), with an
+// The same Cloudflare account and token as Lantern Track (WORKER_ID, WORKER_API), with an
 // allowance of our own: the account's free 10,000 neurons a day are shared by both apps,
 // so we keep a small daily cap and stop at once when Cloudflare says the day is used up.
-// Like SiloTrack's tag checks, a small model answers yes/no for a shortlist of moods,
+// Like Lantern Track's tag checks, a small model answers yes/no for a shortlist of moods,
 // one book at a time; it is far steadier that way than picking freely among 50 keys.
 
 const CF_ACCOUNT = process.env.WORKER_ID ?? '';
@@ -199,6 +199,18 @@ type Todo = { work_key: string; title: string; author: string | null; series_nam
 class OutOfAllowance extends Error {}
 let gatewayOffUntil = 0;
 
+function isOutOfAllowance(text: string): boolean {
+  try {
+    const parsed = JSON.parse(text) as { errors?: { code?: number | string; message?: string }[] };
+    if (Array.isArray(parsed.errors)) {
+      return parsed.errors.some((e) => Number(e?.code) === 4006 || /allocation|daily free/i.test(String(e?.message ?? '')));
+    }
+  } catch {
+    /* non-JSON error body */
+  }
+  return /\bcode["']?\s*[:=]\s*["']?4006\b|neuron allocation|daily free allocation/i.test(text);
+}
+
 /** Normalise a key as a model may spell it (æøå or ae/oe/aa), and keep it only if it is ours. */
 function keyOf(k: string): string | null {
   const n = k.toLowerCase().trim().replace(/æ/g, 'ae').replace(/ø/g, 'oe').replace(/å/g, 'aa');
@@ -214,7 +226,7 @@ async function cfRun(messages: { role: string; content: string }[], maxTokens: n
         Authorization: `Bearer ${CF_TOKEN}`,
         'Content-Type': 'application/json',
         'User-Agent': config.userAgent,
-        ...(gateway ? { 'cf-aig-gateway-id': CF_GATEWAY, 'cf-aig-metadata': JSON.stringify({ app: 'silobooks', feature: 'moods' }) } : {}),
+        ...(gateway ? { 'cf-aig-gateway-id': CF_GATEWAY, 'cf-aig-metadata': JSON.stringify({ app: 'lantern-books', feature: 'moods' }) } : {}),
       },
       body: JSON.stringify({ messages, max_tokens: maxTokens, temperature: 0 }),
       signal: AbortSignal.timeout(60_000),
@@ -222,13 +234,15 @@ async function cfRun(messages: { role: string; content: string }[], maxTokens: n
   const useGateway = CF_GATEWAY !== 'off' && Date.now() > gatewayOffUntil;
   let res = await go(useGateway);
   let text = await res.text();
-  // The gateway itself refusing: straight to Workers AI for an hour (as SiloTrack does).
-  if (useGateway && [400, 401, 403, 404, 424].includes(res.status) && !/4006|allocation/i.test(text)) {
+  let outOfAllowance = !res.ok && isOutOfAllowance(text);
+  // The gateway itself refusing: straight to Workers AI for an hour (as Lantern Track does).
+  if (useGateway && [400, 401, 403, 404, 424].includes(res.status) && !outOfAllowance) {
     gatewayOffUntil = Date.now() + 3600_000;
     res = await go(false);
     text = await res.text();
+    outOfAllowance = !res.ok && isOutOfAllowance(text);
   }
-  if (/4006|allocation/i.test(text) && !res.ok) throw new OutOfAllowance(text.slice(0, 200));
+  if (outOfAllowance) throw new OutOfAllowance(text.slice(0, 200));
   if (!res.ok) throw new Error(`Workers AI HTTP ${res.status}: ${text.replace(/\s+/g, ' ').slice(0, 300)}`);
   const j = JSON.parse(text) as { result?: { response?: string; choices?: { message?: { content?: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } } };
   const out = j.result?.response ?? j.result?.choices?.[0]?.message?.content ?? '';

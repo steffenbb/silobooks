@@ -248,8 +248,8 @@ export async function submit() {
   let file: string | null = null;
   try {
     const jsonl = rows.map((r) => geminiLine(JSON.parse(r.request) as TtsRequest, probe?.metadata ?? true)).join('\n') + '\n';
-    file = await geminiUpload(`silobooks-${id}`, jsonl);
-    const job = await geminiBatchCreate(file, `silobooks-${id}`);
+    file = await geminiUpload(`lantern-books-${id}`, jsonl);
+    const job = await geminiBatchCreate(file, `lantern-books-${id}`);
     record(id, 'gemini', job.name ?? null, String(job.state ?? 'JOB_STATE_PENDING'), rows, est, file);
     log.info(`submitted Gemini API batch ${id}: ${rows.length} chunks, ~$${est.toFixed(2)} (${job.name})`);
   } catch (e) {

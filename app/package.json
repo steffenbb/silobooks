@@ -1,5 +1,5 @@
 {
-  "name": "@silobooks/app",
+  "name": "@lantern-books/app",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",

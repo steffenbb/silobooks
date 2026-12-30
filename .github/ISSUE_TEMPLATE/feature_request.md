@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an idea for SiloBooks
+about: Suggest an idea for Lantern Books
 title: ""
 labels: enhancement
 assignees: ""

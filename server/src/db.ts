@@ -1,8 +1,11 @@
+import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { config } from './config.ts';
 
-export const db = new DatabaseSync(join(config.dataDir, 'silobooks.db'));
+const lanternDb = join(config.dataDir, 'lantern-books.db');
+const legacyDb = join(config.dataDir, 'silobooks.db');
+export const db = new DatabaseSync(existsSync(lanternDb) || !existsSync(legacyDb) ? lanternDb : legacyDb);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -32000; PRAGMA temp_store = MEMORY;');
 
 const migrations: string[] = [
@@ -113,7 +116,7 @@ const migrations: string[] = [
 
   CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
   `,
-  // 2: SiloTrack progress sync outbox
+  // 2: Lantern Track progress sync outbox
   `
   CREATE TABLE th_sync (
     abs_user_id TEXT NOT NULL,
@@ -255,12 +258,12 @@ const migrations: string[] = [
   ALTER TABLE books ADD COLUMN detail_at INTEGER;
   UPDATE books SET detail_at = last_seen_at WHERE format = 'ebook';
   `,
-  // 10: who each Silo user is, kept past their sessions (SiloTrack updates still go out after a sign-out).
+  // 10: who each Silo user is, kept past their sessions (Lantern Track updates still go out after a sign-out).
   `
   CREATE TABLE known_readers (abs_user_id TEXT PRIMARY KEY, username TEXT NOT NULL, seen_at INTEGER NOT NULL);
   INSERT OR IGNORE INTO known_readers (abs_user_id, username, seen_at) SELECT abs_user_id, max(username), max(last_seen_at) FROM sessions GROUP BY abs_user_id;
   `,
-  // 11: authors, series and narrators a reader follows; their "want to read" list (sent to SiloTrack as Planned).
+  // 11: authors, series and narrators a reader follows; their "want to read" list (sent to Lantern Track as Planned).
   `
   CREATE TABLE follows (
     abs_user_id TEXT NOT NULL,
@@ -372,8 +375,8 @@ const migrations: string[] = [
   `
   CREATE INDEX priority_score ON priority(score DESC, updated_at DESC);
   `,
-  // 21: SiloTrack integration. Mood tags per work in SiloTrack's keys (from genres and Gemini), the
-  // films and series made from books (SiloTrack matches them), and authors/narrators who are TMDB people.
+  // 21: Lantern Track integration. Mood tags per work in Lantern Track's keys (from genres and Gemini), the
+  // films and series made from books (Lantern Track matches them), and authors/narrators who are TMDB people.
   `
   CREATE TABLE work_tags (
     work_key TEXT NOT NULL,
@@ -415,7 +418,7 @@ const migrations: string[] = [
     PRIMARY KEY (abs_user_id, book_id)
   );
   `,
-  // 22: send everyone's current progress and wishes to SiloTrack once more, so it learns our book ids
+  // 22: send everyone's current progress and wishes to Lantern Track once more, so it learns our book ids
   // (it answers recommendations, scores and finished books with them). Unchanged progress is a no-op there.
   `
   UPDATE th_sync SET sent_at = NULL WHERE progress > 0 OR finished = 1;

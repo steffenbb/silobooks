@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something in SiloBooks doesn't work as expected
+about: Something in Lantern Books doesn't work as expected
 title: ""
 labels: bug
 assignees: ""
@@ -19,11 +19,11 @@ A clear description of the bug.
 **What you expected**
 
 **Environment**
-- SiloBooks version / commit or image tag:
+- Lantern Books version / commit or image tag:
 - How it runs (Docker, Node directly):
 - Device and browser (e.g. iPhone, Safari 18, installed as PWA):
 - Silo version:
-- SiloTrack sync enabled? (yes/no)
+- Lantern Track sync enabled? (yes/no)
 
 **Logs / screenshots**
 Server log lines or browser console output. **Remove tokens, cookies, URLs and other private data first.**

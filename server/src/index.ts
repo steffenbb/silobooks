@@ -32,7 +32,7 @@ import { stream as ttsStream } from './tts/gcp.ts';
 import { startTtsJob, ttsStatus } from './tts/pipeline.ts';
 import { ebookStatus, isEbookId, startEbookJob } from './ebooks.ts';
 import { deleteAnnotation, ebookFile, ebookInfo, listAnnotations, markEbookFinished, saveAnnotation, finishedReading, ReadingError, readingNow, saveEbookPlace, workPlace } from './reading.ts';
-import { queueProgress, startSilotrackJob, silotrackStatus } from './silotrack.ts';
+import { queueProgress, startLanternTrackJob, lanternTrackStatus } from './lanternTrack.ts';
 
 import { FOLLOW_KINDS, follow, followedNew, follows, inWishlist, isFollowing, markFollowsSeen, setWish, wishlist, type FollowKind } from './social.ts';
 import { clientIp, RateLimiter, rateLimit, rateLimitResponse } from './ratelimit.ts';
@@ -141,7 +141,7 @@ app.post('/api/auth/logout', async (c) => {
   return c.json({ ok: true });
 });
 
-// SiloTrack, server to server (its own shared-secret check)
+// Lantern Track, server to server (its own shared-secret check)
 app.route('/api/integration', integration);
 
 app.use('/api/*', async (c, next) => {
@@ -233,7 +233,7 @@ app.all('/api/abs/*', async (c) => {
   return new Response(method === 'HEAD' ? null : res.body, { status: res.status, headers: out });
 });
 
-/** Observe playback/progress calls so background jobs know what matters and SiloTrack stays in sync. */
+/** Observe playback/progress calls so background jobs know what matters and Lantern Track stays in sync. */
 function hookRequest(s: Session, method: string, path: string, body: string | null) {
   try {
     const p = path.split('?')[0]!;
@@ -259,7 +259,7 @@ interface LocalSession {
   duration?: number;
 }
 
-/** The client reports progress after each sync so SiloTrack can follow along. */
+/** The client reports progress after each sync so Lantern Track can follow along. */
 /** What the app saw on the device (for example which way a download went), for the log. */
 app.post('/api/diag', async (c) => {
   const s = c.get('session');
@@ -368,7 +368,7 @@ app.post('/api/recommendations', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { finished?: unknown; reading?: unknown };
   const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 40) : []);
   c.header('cache-control', 'no-store');
-  // Books finished on SiloTrack are left out, if it answers quickly (it is remembered for hours after).
+  // Books finished on Lantern Track are left out, if it answers quickly (it is remembered for hours after).
   const elsewhere = await Promise.race([finishedElsewhere(c.get('session')).catch(() => []), new Promise<[]>((r) => setTimeout(() => r([]), 1500))]);
   return c.json(
     recommend({ finished: ids(body.finished), reading: ids(body.reading), userId: c.get('session').absUserId, exclude: elsewhere.map((x) => ({ id: x.book.id, workKey: x.book.workKey })) }),
@@ -430,7 +430,7 @@ app.post('/api/silo/session', rateLimit(siloSessionLimiter, clientIp), async (c)
   const k = await siloKeyFor(s.username).catch(() => null);
   const r = await connectSilo(s.absUserId, login, password, k?.profileId);
   if (r.ok && username?.trim()) db.prepare('UPDATE known_readers SET login_name = ? WHERE abs_user_id = ?').run(login, s.absUserId);
-  // Never 401 here: the app reads 401 as "signed out of SiloBooks"
+  // Never 401 here: the app reads 401 as "signed out of Lantern Books"
   return r.ok ? c.json({ connected: true }) : c.json({ error: r.error }, r.error === 'invalid' ? 422 : r.error === 'rate-limited' ? 429 : 502);
 });
 app.delete('/api/silo/session', async (c) => {
@@ -556,7 +556,7 @@ app.post('/api/push/status', async (c) => {
 /** A test message to your own devices, from Settings. */
 app.post('/api/push/test', rateLimit(pushTestLimiter, userKey), async (c) => {
   const n = await sendTo(c.get('session').absUserId, (lang) => ({
-    title: 'SiloBooks',
+    title: 'Lantern Books',
     body: lang === 'da' ? 'Notifikationer virker. Du får besked om nye bøger fra dem, du følger.' : 'Notifications work. You will hear about new books from people you follow.',
     url: '/settings',
     tag: 'test',
@@ -659,7 +659,7 @@ app.post('/api/activity', async (c) => {
   ).run(c.get('session').absUserId, day, kind, Math.min(sec, 900));
   return c.json({ ok: true });
 });
-/** Silo's own listening per day, as the app reads it: kept here so SiloTrack's stats and Wrapped can count it. */
+/** Silo's own listening per day, as the app reads it: kept here so Lantern Track's stats and Wrapped can count it. */
 app.post('/api/activity/listen', async (c) => {
   const b = await c.req.json<{ days?: Record<string, number> }>().catch(() => ({}) as { days?: Record<string, number> });
   const put = db.prepare(
@@ -748,7 +748,7 @@ app.put('/api/free/progress/:id', async (c) => {
      ON CONFLICT(abs_user_id, book_id) DO UPDATE SET track = excluded.track, position = excluded.position,
        finished = excluded.finished, updated_at = excluded.updated_at WHERE excluded.updated_at >= free_progress.updated_at`,
   ).run(s.absUserId, c.req.param('id'), track, position, j.finished ? 1 : 0, j.updatedAt ?? Date.now());
-  // Free and AI-read books count in SiloTrack like any other
+  // Free and AI-read books count in Lantern Track like any other
   const f = freeFraction(c.req.param('id'), track, position);
   if (f) queueProgress(s.absUserId, c.req.param('id'), { progress: j.finished ? 1 : f.fraction, isFinished: !!j.finished, currentTime: f.at });
   return c.json({ ok: true });
@@ -822,7 +822,7 @@ app.get('/api/free/:id{.+}', (c) => {
 // ---------------- status ----------------
 
 app.get('/api/status', (c) =>
-  c.json({ catalog: catalogStatus(), enrichment: enrichStatus(), danish: danishStatus(), popularity: popularityStatus(), silotrack: silotrackStatus(), tts: ttsStatus(), ebooks: ebookStatus() }),
+  c.json({ catalog: catalogStatus(), enrichment: enrichStatus(), danish: danishStatus(), popularity: popularityStatus(), lanternTrack: lanternTrackStatus(), tts: ttsStatus(), ebooks: ebookStatus() }),
 );
 app.post('/api/status/sync-catalog', rateLimit(syncCatalogLimiter, userKey), (c) => {
   const s = c.get('session');
@@ -838,13 +838,13 @@ setHealth(() => ({
   danish: danishStatus(),
   popularity: popularityStatus(),
   moods: moodStatus(),
-  sync: silotrackStatus(),
+  sync: lanternTrackStatus(),
 }));
 
-// SiloTrack on the reader's behalf: friends, recommendations, scores, finished history, people.
+// Lantern Track on the reader's behalf: friends, recommendations, scores, finished history, people.
 app.route('/api/th', bridge);
 
-/** Your score for a book, 0–10 (null takes it away); it goes to SiloTrack with the book. */
+/** Your score for a book, 0–10 (null takes it away); it goes to Lantern Track with the book. */
 app.post('/api/books/:id/rating', async (c) => {
   const b = await c.req.json<{ score?: number | null }>().catch(() => ({}) as { score?: number | null });
   const v = b.score == null ? null : Math.round(Math.min(10, Math.max(0, Number(b.score))) * 10) / 10;
@@ -853,7 +853,7 @@ app.post('/api/books/:id/rating', async (c) => {
   return c.json({ ok: true, score: v });
 });
 
-/** A book's moods (SiloTrack's tag keys), strongest first, for chips that open the same mood in either app. */
+/** A book's moods (Lantern Track's tag keys), strongest first, for chips that open the same mood in either app. */
 app.get('/api/books/:id/moods', (c) => {
   const wk = (db.prepare('SELECT work_key FROM books WHERE id = ?').get(c.req.param('id')) as { work_key: string | null } | undefined)?.work_key;
   const list = wk ? (moodsOf([wk]).get(wk) ?? []) : [];
@@ -863,10 +863,10 @@ app.get('/api/books/:id/moods', (c) => {
 /** Films and series made from a book, and whether Silo has them. */
 app.get('/api/books/:id/adaptations', (c) => c.json({ items: adaptationsOf(c.req.param('id')) }));
 
-/** An author or narrator's TMDB person page in SiloTrack, when they are one. */
+/** An author or narrator's TMDB person page in Lantern Track, when they are one. */
 app.get('/api/people/link', (c) => c.json({ person: personLink(c.req.query('name') ?? '') }));
 
-/** Mood names for chips and links (SiloTrack's tag keys). */
+/** Mood names for chips and links (Lantern Track's tag keys). */
 app.get('/api/moods', (c) => {
   c.header('cache-control', 'private, max-age=86400');
   return c.json({ moods: MOODS });
@@ -967,13 +967,13 @@ app.onError((e, c) => {
 backfillWorks();
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {
-  log.info(`SiloBooks listening on :${info.port} (Silo: ${config.absUrl})`);
+  log.info(`Lantern Books listening on :${info.port} (Silo: ${config.absUrl})`);
   void fillTags().catch((e) => console.error('book tags', e));
   startCatalogJob();
   startEnrichJob();
   startDanishJob();
   startFreeShelfJob();
-  startSilotrackJob();
+  startLanternTrackJob();
   startTtsJob();
   startEbookJob();
   startCoverSweep();

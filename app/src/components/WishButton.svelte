@@ -5,7 +5,7 @@
   import { toast } from '../lib/toast.svelte.ts';
   import { BookmarkPlus, BookmarkCheck } from '@lucide/svelte';
 
-  /** "Want to read": on your list here, and Planned in SiloTrack. */
+  /** "Want to read": on your list here, and Planned in Lantern Track. */
   let { id, class: cls = '' }: { id: string; class?: string } = $props();
   let wanted = $state<boolean | null>(null);
   let busy = $state(false);
